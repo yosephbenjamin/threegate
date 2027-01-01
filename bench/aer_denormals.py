@@ -4,6 +4,9 @@
                                                  all cores: aer_denormals.txt
     python bench/aer_denormals.py --precision    1 thread, single and double
                                                  precision: aer_precision.txt
+    python bench/aer_denormals.py --random       the two random circuits on all
+                                                 cores, and threegate next to
+                                                 them: aer_random.txt
 
 Aer never changes how the processor treats denormals. So this runs the search
 of the benchmark in Aer twice: with the normal setting, and with denormals
@@ -28,7 +31,8 @@ import time
 
 import numpy as np
 
-from bench import BENCH, RUNS, SEED, make_circuits, path_of, power
+from bench import (BENCH, NEW, RUNS, SEED, WORKLOADS, make_circuits, memory, path_of,
+                   power, run_threegate)
 
 NORMAL, ZERO = 0x1F80, 0x9FC0
 SETTINGS = {"normal": NORMAL, "denormals as zero": ZERO}
@@ -54,7 +58,7 @@ def mxcsr_functions():
     return write, read
 
 
-def worker(threads, precision, setting):
+def worker(name, threads, precision, setting):
     from qiskit import QuantumCircuit
     from qiskit_aer import AerSimulator
     from qiskit_aer.jobs import utils
@@ -78,7 +82,7 @@ def worker(threads, precision, setting):
     in_aer_thread(write, setting)
     simulator = AerSimulator(method="statevector", precision=precision,
                              max_parallel_threads=threads)
-    lines = path_of("grover").read_text().split("\n")
+    lines = path_of(name).read_text().split("\n")
     gates = [line.split() for line in lines[1:-1]]
 
     def build(count):
@@ -105,11 +109,61 @@ def worker(threads, precision, setting):
             assert result.success
             print(json.dumps(result.to_dict()["results"][0]["time_taken"] * 1000), flush=True)
             continue
+        if request == "setting\n":
+            print(json.dumps(in_aer_thread(read)), flush=True)
+            continue
         print(json.dumps({
             "before": before, "after": in_aer_thread(read),
             "multiply_ms": in_aer_thread(multiply_denormals),
             "quarter": look_at_state(len(gates) // 4), "end": look_at_state(len(gates)),
             "floats": 2 ** circuit.num_qubits * 2}), flush=True)
+
+
+def start(name, threads, precision, setting):
+    return subprocess.Popen(
+        [sys.executable, __file__, "--worker", name, str(threads), precision, str(setting)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+
+def ask(process, request):
+    process.stdin.write(request + "\n")
+    process.stdin.flush()
+    return json.loads(process.stdout.readline())
+
+
+def random_circuits():
+    """Is there a setting in which Aer does better on the random circuits?"""
+    make_circuits()
+    lines = [f"The random circuits on all cores. Power: {power()} at the start.",
+             f"Median of {RUNS} runs after one warm-up (shortest to longest)."]
+    order = random.Random(SEED)
+    for name in ("random", "large"):
+        title, n, _ = WORKLOADS[name]
+        assert memory()[0] > 2**n * 16 * 4, "not enough free memory"
+        processes = {
+            "Aer, single precision": start(name, 0, "single", NORMAL),
+            "Aer, single, denormals as zero": start(name, 0, "single", ZERO),
+            "Aer, double precision": start(name, 0, "double", NORMAL)}
+        times = {"threegate, single precision": [], **{key: [] for key in processes}}
+        for number in range(RUNS + 1):                  # the first is a warm-up
+            turns = list(times)
+            order.shuffle(turns)
+            for key in turns:
+                ms = ask(processes[key], "run") if key in processes else run_threegate(NEW, name)
+                if number:
+                    times[key].append(ms)
+        lines += ["", title]
+        for key, ms in times.items():
+            note = ""
+            if key in processes:
+                note = f"  setting 0x{ask(processes[key], 'setting'):04X}"
+                processes[key].stdin.close()
+                processes[key].wait()
+            lines.append(f"  {key:<32}{statistics.median(ms):>8,.0f} ms  "
+                         f"({min(ms):,.0f} to {max(ms):,.0f}){note}")
+        print("\n".join(lines[-5:]), flush=True)
+    lines += ["", f"Power at the end: {power()}"]
+    (BENCH / "aer_random.txt").write_text("\n".join(lines) + "\n")
 
 
 def main(by_precision):
@@ -124,16 +178,7 @@ def main(by_precision):
         what, file = "in single precision", "aer_denormals.txt"
     for label, threads, precision in kinds:
         for name, setting in SETTINGS.items():
-            processes[label, name] = subprocess.Popen(
-                [sys.executable, __file__, "--worker", str(threads), precision,
-                 str(setting)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-
-    def ask(key, request):
-        process = processes[key]
-        process.stdin.write(request + "\n")
-        process.stdin.flush()
-        return json.loads(process.stdout.readline())
+            processes[label, name] = start("grover", threads, precision, setting)
 
     times = {key: [] for key in processes}
     order = random.Random(SEED)
@@ -141,7 +186,7 @@ def main(by_precision):
         turns = list(processes)
         order.shuffle(turns)
         for key in turns:
-            ms = ask(key, "run")
+            ms = ask(processes[key], "run")
             print(f"  {'warm-up' if not number else f'round {number}'}: "
                   f"Aer, {', '.join(key)}: {ms:,.0f} ms", flush=True)
             if number:
@@ -151,7 +196,7 @@ def main(by_precision):
              f"{power()} at the end.",
              f"Median of {RUNS} runs after one warm-up (shortest to longest)."]
     for key, ms in times.items():
-        check = ask(key, "check")
+        check = ask(processes[key], "check")
         lines += [
             f"  Aer, {', '.join(key):<36}{statistics.median(ms):>8,.0f} ms  "
             f"({min(ms):,.0f} to {max(ms):,.0f})",
@@ -170,7 +215,9 @@ def main(by_precision):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
-        worker(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+        worker(sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]))
+    elif sys.argv[1:] == ["--random"]:
+        random_circuits()
     elif sys.argv[1:] in ([], ["--precision"]):
         main(by_precision=bool(sys.argv[1:]))
     else:

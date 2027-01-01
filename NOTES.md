@@ -298,3 +298,15 @@ timed next to the stage 2 version in the same minute.
 - **Aer 0.10.4** removed `-ffast-math` (pull request 1469, for issue 1461), because it switched on flush to zero for the
   whole process. This comes from the pull request and its release note. 0.10.3 was not run here.
 - **The C++ class in the draft was not compiled**: there is no C++ compiler on this laptop. The draft says so.
+
+# The README against Aer at its best
+
+- **The README said threegate took "about a fifth" of Aer's time on the random circuits. That did not hold.** It
+  compared with Aer in single precision only. `bench/aer_denormals.py --random` tried two more settings on all cores,
+  with threegate in the same rounds (`bench/aer_random.txt`). Against the best of them the gap is 3.3 times at 24
+  qubits and 2.9 at 26. The README now uses these.
+- **The search**: Aer's shortest median is 769 ms (`bench/aer_precision.txt`), so the gap is 4.6 times, not "about 5".
+- **"Aer had its default settings" was not right either**: its default is double precision. Corrected.
+- **Not measured**: the random circuits on 1 thread in these two settings, and the search in double precision on all
+  cores. Nor was it looked into why denormals as zero also helps Aer on the random circuits.
+- The tables in `RESULTS-4.md` are real output and stay as they are. The chart has the same bars and a new line of text.

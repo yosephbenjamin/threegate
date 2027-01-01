@@ -382,8 +382,8 @@ def chart(results):
                 f", {source}", color=soft, fontsize=10)
     figure.text(0.02, 0.018, "One laptop, three circuits and only three gates. Aer is a "
                 "general-purpose simulator; Google's qsim was not tested.\n"
-                "Most of Aer's time in the search goes to numbers too small for the normal "
-                "format, which threegate treats as zero (see the README).\n"
+                "Aer takes less time in other settings, most of all in the search: about "
+                "3 to 5 times threegate's time at its best (see the README).\n"
                 "Below 18 qubits, threegate uses one thread unless told otherwise.",
                 color=soft, fontsize=9, linespacing=1.4)
     figure.tight_layout(rect=(0, 0.085, 1, 0.95))
