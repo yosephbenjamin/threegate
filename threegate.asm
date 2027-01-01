@@ -208,6 +208,12 @@ inside:     dq 0, -1, 0, -1
             dq -1, -1, -1, -1
 sign_bits:  times 8 dd FLIP
 half_second: dq 0, 500000000        ; seconds, nanoseconds
+; The setting for float calculations (MXCSR). 0x1F80 is the normal one. The two
+; extra bits are about denormals: numbers below 1.2e-38, too small for the
+; normal format, which the processor handles very slowly. Bit 15, flush to zero:
+; a result that small becomes 0. Bit 6, denormals are zero: so does an input.
+; A search leaves many of them behind in places that should be exactly 0.
+no_denormals: dd 0x1F80 | (1 << 15) | (1 << 6)
 str_name:   db "threegate: ", 0
 str_line:   db "line ", 0
 str_colon:  db ": ", 0
@@ -228,6 +234,7 @@ section .text
 ;   [rsp+8] = program name, [rsp+16] = first argument, [rsp+24] = second
 ; The list ends with a 0, so [rsp+24] is 0 when there is no second argument.
 _start:
+    ldmxcsr [no_denormals]          ; each thread has its own: see worker too
     cmp qword [rsp], 2
     jb err_usage
     mov rdi, rsp
@@ -1205,11 +1212,13 @@ start_workers:
 ; thread's registers, so r12 and r13 already hold the state and N.
 ;   rbx = number of the last job we saw
 worker:
+    ldmxcsr [no_denormals]          ; the setting belongs to one thread
+.work:
     call take_pieces
     mov ecx, SPINS
 .wait:                              ; the next job usually comes very soon
     cmp dword [ticket], 0
-    jne worker
+    jne .work
     pause
     dec ecx
     jnz .wait
@@ -1227,7 +1236,7 @@ worker:
     syscall
 .awake:
     lock dec qword [sleepers]
-    jmp worker
+    jmp .work
 
 ; take_pieces: take pieces of the job and run them, until none are left.
 ; cmpxchg writes the new ticket only if the ticket is still what we read, so two

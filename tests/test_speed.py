@@ -57,10 +57,15 @@ def setUpModule():
     global WORK
     BUILD.mkdir(exist_ok=True)
     WORK = Path(tempfile.mkdtemp(prefix="speed-", dir=BUILD))
+    build_all(SOURCE, WORK)
+
+
+def build_all(source, folder):
+    """Build every version in BUILD_FLAGS from one source file."""
     for name, flag in BUILD_FLAGS.items():
-        subprocess.run(["nasm", "-f", "elf64", flag, "-o", WORK / "test.o", SOURCE],
+        subprocess.run(["nasm", "-f", "elf64", flag, "-o", folder / "test.o", source],
                        check=True)
-        subprocess.run(["ld", "-static", "-o", WORK / name, WORK / "test.o"],
+        subprocess.run(["ld", "-static", "-o", folder / name, folder / "test.o"],
                        check=True)
 
 
@@ -331,7 +336,66 @@ class BadOptions(unittest.TestCase):
             self.assertIn("usage", result.stderr)
 
 
-# ---------------------------------------------------------------- 7. test the tests
+# ---------------------------------------------------------------- 7. denormals
+
+class NoDenormals(unittest.TestCase):
+    """Floats too small for the normal format must become 0, on every thread.
+
+    The circuit is a search with n = 9, which is long enough to make thousands.
+    """
+
+    MAIN = "_start:\n    ldmxcsr [no_denormals]"
+    WORKER = "worker:\n    ldmxcsr [no_denormals]"
+
+    def setUp(self):
+        self.circuit = WORK / "search.txt"
+        subprocess.run([THREEGATE, "--grover", "9", "1", "--save", self.circuit],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    def count(self, folder):
+        """How many denormals each path leaves, with the builds in a folder."""
+        counts = {}
+        for path, (build, options) in PATHS.items():
+            out = WORK / "out.bin"
+            out.unlink(missing_ok=True)
+            subprocess.run([folder / build, self.circuit, out, *options], check=True)
+            self.assertEqual(out.stat().st_size, 2**15 * 8)
+            size = np.fromfile(out, dtype="<u4") & 0x7FFFFFFF     # without the sign
+            counts[path] = int(np.count_nonzero((size > 0) & (size < 0x00800000)))
+        return counts
+
+    def count_in_copy(self, *changes):
+        source = SOURCE.read_text()
+        for old, new in changes:
+            self.assertEqual(source.count("\n" + old + " "), 1)
+            source = source.replace("\n" + old + " ", "\n" + new + " ")
+        with tempfile.TemporaryDirectory(prefix="broken-", dir=BUILD) as name:
+            folder = Path(name)
+            (folder / "copy.asm").write_text(source)
+            build_all(folder / "copy.asm", folder)
+            return self.count(folder)
+
+    def test_every_path_has_none(self):
+        self.assertEqual(self.count(WORK), dict.fromkeys(PATHS, 0))
+
+    def test_without_the_setting_there_are_many(self):
+        """Otherwise the test above would prove nothing."""
+        counts = self.count_in_copy((self.MAIN, "_start:\n"), (self.WORKER, "worker:\n"))
+        for path, found in counts.items():
+            self.assertGreater(found, 1000, path)
+        report(f"[{min(counts.values())} to {max(counts.values())}] ")
+
+    def test_a_worker_without_it_is_caught(self):
+        """A new thread inherits the setting, so put the normal one back."""
+        normal = ("worker:\n    push 0x1F80\n    ldmxcsr [rsp]\n    add rsp, 8\n")
+        for path, found in self.count_in_copy((self.WORKER, normal)).items():
+            if "2 threads" in path or "cores" in path:
+                self.assertGreater(found, 0, path)
+            else:
+                self.assertEqual(found, 0, path)
+
+
+# ---------------------------------------------------------------- 8. test the tests
 
 class BrokenCopies(unittest.TestCase):
     """Break the AVX2 version of H for qubit 1 only. The tests must notice."""
@@ -373,5 +437,5 @@ class BrokenCopies(unittest.TestCase):
 
 if __name__ == "__main__":
     groups = sys.argv[1:] or ["EveryPath", "EveryPosition", "BiggerStates", "NoRaces",
-                              "NoLeftovers", "BadOptions", "BrokenCopies"]
+                              "NoLeftovers", "BadOptions", "NoDenormals", "BrokenCopies"]
     unittest.main(argv=[sys.argv[0], "-v", *groups])
