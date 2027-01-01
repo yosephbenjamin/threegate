@@ -15,8 +15,9 @@
 With `precision="single"`, the statevector method gets much slower when the state holds many denormal numbers
 (below about 1.2e-38). The processor handles arithmetic on those in slow microcode.
 
-**Double precision isn't affected** in either circuit I tried. Its limit is about 2.2e-308, and no amplitude came
-near it. As double is Aer's default, this only concerns people who choose single precision.
+**Double precision isn't affected** in either circuit I tried: the times are the same with and without denormals
+treated as zero. Its limit is about 2.2e-308, which is much harder to reach. As double is Aer's default, this only
+concerns people who choose single precision.
 
 ### Steps to reproduce the problem
 
@@ -66,7 +67,8 @@ changed:
 
 It also happens in a circuit that wasn't made for this: Grover's search on 17 qubits, compiled to 29,560 H, T and CNOT
 gates. There the denormals are rounding leftovers in amplitudes that should be exactly 0. After a quarter of the
-gates they are 34% of all the floats in the single-precision state, and there are none in double precision.
+gates they are 34% of all the floats in the single-precision state. In double precision I found none, either there or
+at the end, and the smallest value that wasn't 0 was 2e-47.
 
 | time in ms, 1 thread, median of 5 | normal | FTZ and DAZ on |
 |---|---|---|
