@@ -70,3 +70,6 @@
 
 - **Piece 1 done**: arguments, `--save`, X and Toffoli. X and Toffoli match Qiskit as matrices.
 - **Piece 2 done**: MCZ. Matches Qiskit as a matrix for n = 2 to 7, with the helpers back at 0.
+- **Piece 3 done**: one round matches `(I - 2|s><s|)(I - 2|t><t|)` as a matrix, and the full search follows
+  the formula after every round for n = 2 to 8. The chances are measured by running the first part of
+  the saved circuit through the stage 1 mode, because the picture shows only one decimal.

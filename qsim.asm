@@ -85,6 +85,7 @@ out_len:    resq 1                  ; bytes waiting in outbuf
 search_n:   resq 1                  ; --grover: number of search qubits, n
 target:     resq 1                  ; --grover: the number to look for
 rounds:     resq 1                  ; --grover: how many rounds, K
+round:      resq 1                  ; --grover: rounds finished so far
 tof_a:      resq 1                  ; the three qubits of the current Toffoli
 tof_b:      resq 1
 tof_c:      resq 1
@@ -774,6 +775,68 @@ do_mcz:
 
 ; grover_circuit: every gate of the search, in order.
 grover_circuit:
+    lea rsi, [do_h]
+    call on_all                     ; now all 2^n numbers are equally likely
+    mov qword [round], 0
+.next:
+    call do_round
+    inc qword [round]
+    mov rax, [round]
+    cmp rax, [rounds]
+    jb .next
+    ret
+
+; do_round: one round of the search.
+do_round:
+    ; Mark the target: only its amplitude changes sign. MCZ marks the state
+    ; 11...1, so first turn the target into that state, and afterwards back.
+    call flip_zeros
+    call do_mcz
+    call flip_zeros
+    ; Amplify it: this makes the marked amplitude grow and the others shrink.
+    lea rsi, [do_h]
+    call on_all
+    lea rsi, [do_x]
+    call on_all
+    call do_mcz
+    lea rsi, [do_x]
+    call on_all
+    lea rsi, [do_h]
+    jmp on_all
+
+; flip_zeros: X on each search qubit where the target's bit is 0.
+;   rbx = qubit
+flip_zeros:
+    push rbx
+    xor ebx, ebx
+.next:
+    mov rax, [target]
+    bt rax, rbx                     ; carry flag = bit rbx of the target
+    jc .skip
+    mov rdi, rbx
+    call do_x
+.skip:
+    inc rbx
+    cmp rbx, [search_n]
+    jb .next
+    pop rbx
+    ret
+
+; on_all: run the function at rsi on every search qubit.
+;   rbx = qubit,  rbp = the function
+on_all:
+    push rbx
+    push rbp
+    xor ebx, ebx
+    mov rbp, rsi
+.next:
+    mov rdi, rbx
+    call rbp
+    inc rbx
+    cmp rbx, [search_n]
+    jb .next
+    pop rbp
+    pop rbx
     ret
 
 ; ============================================================================
