@@ -96,7 +96,10 @@ section .text
 %endmacro
 
 ; ---------------------------------------------------------------------------
-section .bss                        ; memory that starts as zero
+section .bss align=32               ; memory that starts as zero
+mask_a:     resb 32                 ; masks for the AVX2 code, one register
+mask_b:     resb 32                 ; each; they must be aligned, so they
+mask_c:     resb 32                 ; come first
 in_path:    resq 1                  ; address of the circuit file name
 out_path:   resq 1                  ; address of the output name, 0 if none
 num_qubits: resq 1                  ; 0 until a `qubits` line has been read
@@ -109,6 +112,13 @@ is_bench:   resq 1                  ; 1 = --bench was given
 is_scalar:  resq 1                  ; 1 = --scalar was given: the old code path
 run_qubit:  resq 1                  ; the qubit of the T gates that are waiting
 run_length: resq 1                  ; how many T gates are waiting
+is_fast:    resq 1                  ; 1 = use AVX2
+; The current job of the AVX2 code; see run_job.
+job_kernel: resq 1
+job_low:    resq 1
+job_high:   resq 1
+job_ones:   resq 1
+job_distance: resq 1
 started:    resq 1                  ; --bench: the clock before the first gate
 clock:      resq 2                  ; the kernel's answer: seconds, nanoseconds
 search_n:   resq 1                  ; --grover: number of search qubits, n
@@ -157,6 +167,13 @@ turns:                              ; for (x, y), for (y, x), signs for even k
     dd FLIP, FLIP,    0, FLIP,    0,    0, 0, 0   ; 5: (-x + y, -y - x) / sqrt(2)
     dd    0,    0, KEEP, KEEP,    0, FLIP, 0, 0   ; 6: (y, -x)
     dd    0,    0,    0, FLIP,    0,    0, 0, 0   ; 7: ( x + y,  y - x) / sqrt(2)
+; For qubit 0, 1, and 2 or higher: which of the four amplitudes in a register
+; have a 1 for that qubit.
+align 32
+inside:     dq 0, -1, 0, -1
+            dq 0, 0, -1, -1
+            dq -1, -1, -1, -1
+sign_bits:  times 8 dd FLIP
 half_second: dq 0, 500000000        ; seconds, nanoseconds
 str_name:   db "qsim: ", 0
 str_line:   db "line ", 0
@@ -510,6 +527,53 @@ alloc_state:
     jae err_memory
     mov r12, rax
     mov dword [r12], __?float32?__(1.0)
+    ; fall through
+
+; choose_path: use AVX2 if we may, if we can and if the state is big enough.
+; A state of fewer than 16 amplitudes (1 to 3 qubits) uses the scalar code:
+; 2 amplitudes do not fill a register, and with 4 or 8 nothing is gained.
+choose_path:
+    cmp qword [is_scalar], 0
+    jne .done
+    cmp r13, 16
+    jb .done
+    call has_avx2
+    mov [is_fast], rax
+.done:
+    ret
+
+; has_avx2: rax = 1 if both the processor and the kernel support AVX2. The
+; kernel has to save the ymm registers when it switches between programs.
+; cpuid changes rax, rbx, rcx and rdx.
+has_avx2:
+%ifndef NO_AVX2                     ; a build flag for the tests: pretend not
+    push rbx
+    xor eax, eax
+    cpuid
+    cmp eax, 7                      ; the highest question cpuid can answer
+    jb .no
+    mov eax, 1
+    cpuid
+    not ecx
+    test ecx, (1 << 27) | (1 << 28) ; xgetbv may be used, and AVX exists
+    jnz .no
+    xor ecx, ecx
+    xgetbv                          ; which registers the kernel saves
+    not eax
+    test eax, 110b                  ; xmm and the upper halves of ymm
+    jnz .no
+    mov eax, 7
+    xor ecx, ecx
+    cpuid
+    bt ebx, 5                       ; AVX2 exists
+    jnc .no
+    mov eax, 1
+    pop rbx
+    ret
+.no:
+    pop rbx
+%endif
+    xor eax, eax
     ret
 
 ; ============================================================================
@@ -545,6 +609,8 @@ finish_run:
     and ecx, 7                      ; eight T gates do nothing
     jz .done
     mov rdi, [run_qubit]
+    cmp qword [is_fast], 0
+    jne fast_turn
     cmp ecx, 1
     je scalar_t
     jmp scalar_turn
@@ -566,6 +632,8 @@ gate_h:
     push rdi
     call finish_run
     pop rdi
+    cmp qword [is_fast], 0
+    jne fast_h
     mov ecx, edi
     mov r8d, 1
     shl r8, cl
@@ -687,6 +755,8 @@ gate_cx:
     call finish_run
     pop rsi
     pop rdi
+    cmp qword [is_fast], 0
+    jne fast_cx
     mov ecx, edi
     mov r8d, 1
     shl r8, cl
@@ -710,6 +780,302 @@ gate_cx:
     cmp r11, r13
     jb .next
     ret
+
+; ============================================================================
+; GATES, FOUR AMPLITUDES AT A TIME (AVX2)
+; ============================================================================
+; A ymm register holds 8 floats: four amplitudes whose indexes differ only in
+; bits 0 and 1. So a gate on qubit 2 or higher works on whole registers, and a
+; gate on qubit 0 or 1 has to move amplitudes around inside one register.
+;
+; Every gate is a "job": a small loop (its kernel) that runs over registers.
+; One step of the loop handles one register, or one pair of registers that are
+; `distance` apart. Some index bits stay fixed during a job. H on qubit 5, for
+; example, visits the indexes where bit 5 is 0, and reaches the others as the
+; second register of the pair.
+;
+; The steps of a job are numbered 0, 1, 2, ... and no two of them touch the same
+; amplitude. So a job can be cut into parts anywhere.
+;
+; fast_h, fast_turn and fast_cx describe the job in these registers, and then
+; jump to run_job:
+;   rdx = kernel
+;   r8, r9 = the fixed bits, as 2^q, the lower one first; 0 if not used
+;   r10 = the fixed bits that are 1, added to every index
+;   r11 = distance to the second register of the pair, in amplitudes
+
+; fast_h: H on qubit q (rdi).
+fast_h:
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl                      ; 2^q
+    xor r9d, r9d
+    xor r10d, r10d
+    mov r11, r8
+    lea rdx, [kernel_h]
+    cmp edi, 2
+    jae run_job
+    ; Inside one register: every register is visited, and no bit is fixed.
+    xor r8d, r8d
+    xor r11d, r11d
+    mov eax, edi
+    shl eax, 5                      ; 32 bytes for each row of masks
+    lea rcx, [inside]
+    vmovaps ymm0, [rcx+rax]         ; the amplitudes where bit q is 1
+    vandps ymm0, ymm0, [sign_bits]
+    vmovaps [mask_a], ymm0          ; they change sign
+    lea rdx, [kernel_h0]
+    lea rcx, [kernel_h1]
+    test edi, edi
+    cmovnz rdx, rcx
+    jmp run_job
+
+; fast_turn: k T gates (rcx) on qubit q (rdi); see scalar_turn.
+;   rsi = the row of `turns` for k
+;   ymm3 = ones for the amplitudes that change, zeros for the others
+fast_turn:
+    mov eax, ecx
+    shl eax, 5
+    lea rsi, [turns]
+    add rsi, rax
+    vbroadcastsd ymm0, [rsi]        ; the masks for (x, y), four times
+    vbroadcastsd ymm1, [rsi+8]      ; the masks for (y, x)
+    vbroadcastsd ymm2, [rsi+16]     ; the signs for even k
+    lea rdx, [kernel_even]
+    test ecx, 1
+    lea rax, [kernel_odd]
+    cmovnz rdx, rax
+
+    mov eax, edi
+    mov r9d, 2
+    cmp eax, r9d
+    cmova eax, r9d                  ; row 2 is for every qubit from 2 up
+    shl eax, 5
+    lea r9, [inside]
+    vmovaps ymm3, [r9+rax]
+    test ecx, 1
+    jnz .odd
+    vpcmpeqd ymm4, ymm4, ymm4       ; all ones: amplitudes that do not change
+    vblendvps ymm0, ymm4, ymm0, ymm3        ; keep their (x, y)
+    vandps ymm1, ymm1, ymm3                 ; and drop their (y, x)
+    vandps ymm3, ymm2, ymm3
+.odd:
+    vmovaps [mask_a], ymm0
+    vmovaps [mask_b], ymm1
+    vmovaps [mask_c], ymm3          ; odd: who changes; even: the signs
+
+    xor r9d, r9d
+    xor r11d, r11d
+    xor r8d, r8d
+    xor r10d, r10d
+    cmp edi, 2
+    jb run_job                      ; qubit 0 or 1: visit every register
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    mov r10, r8                     ; only the indexes where bit q is 1
+    jmp run_job
+
+; fast_cx: CNOT with control qubit c (rdi) and target qubit t (rsi).
+fast_cx:
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl                      ; 2^c
+    mov ecx, esi
+    mov eax, 1
+    shl rax, cl                     ; 2^t
+    xor r9d, r9d
+    mov r10, r8
+    xor r11d, r11d
+    cmp esi, 2
+    jb .target_inside
+    mov r11, rax
+    cmp edi, 2
+    jb .control_inside
+    ; Both outside: swap whole registers where c = 1.
+    lea rdx, [kernel_swap]
+    mov r9, rax
+    cmp r8, r9
+    jb run_job
+    xchg r8, r9                     ; the lower bit goes first
+    jmp run_job
+.control_inside:                    ; swap half of each register in the pair
+    mov r8, rax
+    xor r10d, r10d
+    lea rdx, [kernel_cx_0t]
+    lea rcx, [kernel_cx_1t]
+    test edi, edi
+    cmovnz rdx, rcx
+    jmp run_job
+.target_inside:
+    cmp edi, 2
+    jb .both_inside
+    lea rdx, [kernel_cx_c0]         ; rearrange the registers where c = 1
+    lea rcx, [kernel_cx_c1]
+    test esi, esi
+    cmovnz rdx, rcx
+    jmp run_job
+.both_inside:                       ; rearrange every register
+    xor r8d, r8d
+    xor r10d, r10d
+    lea rdx, [kernel_cx_10]
+    lea rcx, [kernel_cx_01]
+    test esi, esi
+    cmovnz rdx, rcx
+    ; fall through
+
+; run_job: run every step of the job.
+;   rcx = number of steps: N/4 registers, halved for every fixed bit
+run_job:
+    mov [job_kernel], rdx
+    mov [job_low], r8
+    mov [job_high], r9
+    mov [job_ones], r10
+    mov [job_distance], r11
+    mov rcx, r13
+    shr rcx, 2
+    test r8, r8
+    jz .counted                     ; then r9 is 0 too
+    shr rcx, 1
+    test r9, r9
+    jz .counted
+    shr rcx, 1
+.counted:
+    xor eax, eax
+    ; fall through
+
+; run_steps: run part of the job.
+;   rax = number of the first step,  rcx = how many steps (at least 1)
+; The step number has no place for the fixed bits, so push zeros in there:
+; everything from bit b up moves one place to the left, which is the same as
+; adding it once more. Then the kernel gets:
+;   rax = position in the state, in bytes, with all fixed bits 0
+;   rsi, rdi = what to add to it for the first and second register of the pair
+;   r8, r9 = used to step to the next position: see NEXT_STEP
+;   ymm4, ymm5, ymm6 = mask_a, mask_b, mask_c,  ymm7 = 1/sqrt(2) eight times
+run_steps:
+    mov r8, [job_low]
+    mov r9, [job_high]
+    shl rax, 2                      ; four amplitudes in a register
+    mov rdx, r8
+    neg rdx                         ; ones from bit b up (0 if not used)
+    and rdx, rax
+    add rax, rdx
+    mov rdx, r9
+    neg rdx
+    and rdx, rax
+    add rax, rdx
+    shl rax, 3                      ; 8 bytes in an amplitude
+    or r9, r8
+    shl r9, 3
+    lea r8, [r9+32]
+    not r9
+    mov rsi, [job_ones]
+    lea rsi, [r12+rsi*8]
+    mov rdi, [job_distance]
+    lea rdi, [rsi+rdi*8]
+    vmovaps ymm4, [mask_a]
+    vmovaps ymm5, [mask_b]
+    vmovaps ymm6, [mask_c]
+    vbroadcastss ymm7, [inv_sqrt2]
+    jmp [job_kernel]
+
+; KERNEL name, body: the loop around the body of a kernel.
+; To step to the next position, add 32 bytes, but jump over the fixed bits. If
+; those bits are filled with ones first, the carry of the addition runs right
+; through them. Then clear them again. r8 does the fill and the 32 at once.
+; vzeroupper at the end: without it, later SSE code would be slow.
+%macro KERNEL 2
+align 16
+%1:
+.next:
+    %2
+    add rax, r8
+    and rax, r9
+    dec rcx
+    jnz .next
+    vzeroupper
+    ret
+%endmacro
+
+; H on a pair of registers; the same calculation as in gate_h.
+%macro H_PAIR 0
+    vmovups ymm0, [rsi+rax]         ; a_i
+    vmovups ymm1, [rdi+rax]         ; a_j
+    vaddps ymm2, ymm0, ymm1
+    vsubps ymm3, ymm0, ymm1
+    vmulps ymm2, ymm2, ymm7
+    vmulps ymm3, ymm3, ymm7
+    vmovups [rsi+rax], ymm2
+    vmovups [rdi+rax], ymm3
+%endmacro
+
+; H inside one register. %1 is the order that puts every amplitude in the place
+; of its partner: 0xB1 = (1, 0, 3, 2) and 0x4E = (2, 3, 0, 1).
+; For qubit 0:  (a1, a0, a3, a2) + (a0, -a1, a2, -a3).
+%macro H_INSIDE 1
+    vmovups ymm0, [rsi+rax]
+    vpermpd ymm1, ymm0, %1
+    vxorps ymm0, ymm0, ymm4
+    vaddps ymm0, ymm0, ymm1
+    vmulps ymm0, ymm0, ymm7
+    vmovups [rsi+rax], ymm0
+%endmacro
+
+; A run of T, for an odd and for an even number; see scalar_turn.
+%macro TURN_ODD 0
+    vmovups ymm0, [rsi+rax]         ; (x, y)
+    vpermilps ymm1, ymm0, 0xB1      ; (y, x)
+    vxorps ymm2, ymm0, ymm4
+    vxorps ymm1, ymm1, ymm5
+    vaddps ymm2, ymm2, ymm1
+    vmulps ymm2, ymm2, ymm7
+    vblendvps ymm0, ymm0, ymm2, ymm6        ; only where the qubit is 1
+    vmovups [rsi+rax], ymm0
+%endmacro
+%macro TURN_EVEN 0
+    vmovups ymm0, [rsi+rax]
+    vpermilps ymm1, ymm0, 0xB1
+    vandps ymm0, ymm0, ymm4
+    vandps ymm1, ymm1, ymm5
+    vorps ymm0, ymm0, ymm1
+    vxorps ymm0, ymm0, ymm6
+    vmovups [rsi+rax], ymm0
+%endmacro
+
+; CNOT: swap two registers, swap the amplitudes of a pair of registers that
+; are marked in %1, or put the amplitudes of one register in the order %1.
+%macro SWAP 0
+    vmovups ymm0, [rsi+rax]
+    vmovups ymm1, [rdi+rax]
+    vmovups [rsi+rax], ymm1
+    vmovups [rdi+rax], ymm0
+%endmacro
+%macro SWAP_SOME 1
+    vmovups ymm0, [rsi+rax]
+    vmovups ymm1, [rdi+rax]
+    vblendpd ymm2, ymm0, ymm1, %1
+    vblendpd ymm3, ymm1, ymm0, %1
+    vmovups [rsi+rax], ymm2
+    vmovups [rdi+rax], ymm3
+%endmacro
+%macro REORDER 1
+    vpermpd ymm0, [rsi+rax], %1
+    vmovups [rsi+rax], ymm0
+%endmacro
+
+KERNEL kernel_h,     H_PAIR
+KERNEL kernel_h0,    H_INSIDE 0xB1
+KERNEL kernel_h1,    H_INSIDE 0x4E
+KERNEL kernel_odd,   TURN_ODD
+KERNEL kernel_even,  TURN_EVEN
+KERNEL kernel_swap,  SWAP
+KERNEL kernel_cx_0t, SWAP_SOME 1010b    ; control 0: amplitudes 1 and 3
+KERNEL kernel_cx_1t, SWAP_SOME 1100b    ; control 1: amplitudes 2 and 3
+KERNEL kernel_cx_c0, REORDER 0xB1       ; target 0: (1, 0, 3, 2)
+KERNEL kernel_cx_c1, REORDER 0x4E       ; target 1: (2, 3, 0, 1)
+KERNEL kernel_cx_10, REORDER 0xB4       ; control 1, target 0: (0, 1, 3, 2)
+KERNEL kernel_cx_01, REORDER 0x6C       ; control 0, target 1: (0, 3, 2, 1)
 
 ; ============================================================================
 ; GROVER'S SEARCH: THE COMMAND

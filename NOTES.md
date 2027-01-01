@@ -162,3 +162,18 @@ timed next to the stage 2 version in the same minute.
 | now | 4316 | 2076 | 7355 |
 
   The random circuits have almost no runs of T, so they gain nothing. The search is 2.3 times faster.
+
+- **Step 2, AVX2, worked at the first attempt.** All gates share one loop shape: a step handles one register
+  or one pair, and a carry jumps over the fixed index bits. There are twelve small loop bodies.
+
+| after step 2 | Grover | random | large |
+|---|---|---|---|
+| stage 2 | 9867 | 2096 | 7366 |
+| now | 1849 | 1536 | 5607 |
+
+  The random circuits gain less, because at 24 qubits the state is 128 MiB and the memory is the limit.
+- **States of 1 to 3 qubits keep the scalar code.** One qubit does not fill a register. For two and three
+  AVX2 would work, but it gains nothing there, and the stage 1 test that breaks the scalar H checks that a
+  3-qubit circuit then fails. That test has to stay as it is, so those sizes stay scalar.
+- The CPU check covers `cpuid` (AVX2, AVX, OSXSAVE) and `xgetbv`. The build flag `NO_AVX2` is only for the
+  tests: it makes the check say no, so that the fallback is tested too.

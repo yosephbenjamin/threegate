@@ -26,7 +26,7 @@ SEED = 20270103
 TOLERANCE = 1e-5              # largest allowed |difference| of an amplitude
 
 # Name of each path: the options that select it.
-PATHS = {"scalar": ["--scalar"], "merged": []}
+PATHS = {"scalar": ["--scalar"], "AVX2": []}
 
 
 # ---------------------------------------------------------------- helpers
