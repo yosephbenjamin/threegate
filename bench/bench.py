@@ -303,7 +303,7 @@ def table(results):
              f"cores, Qiskit {results['qiskit']}, Aer {results['aer']}",
              f"Power: {results['power_at_start']} at the start; "
              f"{results['power_at_end']} at the end",
-             f"Median of {results['runs']} runs after one warm-up (fastest to slowest).", ""]
+             f"Median of {results['runs']} runs after one warm-up (shortest to longest).", ""]
     for name, workload in results["workloads"].items():
         lines.append(WORKLOADS[name][0])
         if "skipped" in workload:

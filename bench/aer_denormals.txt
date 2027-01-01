@@ -1,5 +1,5 @@
 The search of the benchmark in Aer. Power: Charging 33% at the start, Charging 36% at the end.
-Median of 5 runs after one warm-up (fastest to slowest).
+Median of 5 runs after one warm-up (shortest to longest).
   Aer, 1 thread, normal                10,710 ms  (10,609 to 12,435)
       setting 0x1F80 before, 0x1F80 after the runs; multiplying denormals took 88 ms
       final state: 1,870 of 262,144 floats are denormals (complex128)

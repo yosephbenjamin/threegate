@@ -127,7 +127,7 @@ def main():
 
     lines = [f"The search of the benchmark in Aer. Power: {started} at the start, "
              f"{power()} at the end.",
-             f"Median of {RUNS} runs after one warm-up (fastest to slowest)."]
+             f"Median of {RUNS} runs after one warm-up (shortest to longest)."]
     for key, ms in times.items():
         check = ask(key, "check")
         lines += [

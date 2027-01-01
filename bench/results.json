@@ -6,190 +6,190 @@
  "python": "3.14.4",
  "qiskit": "2.6.3",
  "aer": "0.18.4",
- "power_at_start": "Discharging 43%",
+ "power_at_start": "on mains, Charging 41%",
  "runs": 5,
  "limit_seconds": 120,
  "workloads": {
   "grover": {
    "title": "Grover's search: 17 qubits, 29,560 gates",
    "times_ms": {
-    "qsim stage 2": [
-     10197.934,
-     10701.278,
-     10328.414,
-     10639.426,
-     10362.354
+    "threegate stage 2": [
+     9783.712,
+     9976.988,
+     9768.132,
+     9908.654,
+     9848.429
     ],
-    "qsim now, 1 thread": [
-     1915.706,
-     1935.894,
-     1938.315,
-     1933.925,
-     2128.927
+    "threegate now, 1 thread": [
+     202.139,
+     159.639,
+     165.613,
+     167.683,
+     236.976
     ],
-    "qsim now, all cores": [
-     2118.694,
-     1927.138,
-     1946.125,
-     1951.633,
-     1929.912
+    "threegate now, all cores": [
+     231.099,
+     167.945,
+     163.304,
+     169.496,
+     163.539
     ],
     "Aer, 1 thread": [
-     11132.473774999999,
-     11086.784859,
-     11315.79949,
-     11103.757045,
-     11184.007673
+     12212.881315,
+     10476.850949,
+     10641.431423,
+     10492.243768,
+     10550.607833
     ],
     "Aer, all cores": [
-     11654.373741000001,
-     11828.933697,
-     11090.197084,
-     10993.040117,
-     11309.115195
+     11164.08785,
+     10842.438861,
+     10583.134091,
+     10259.326326,
+     10520.174551
     ]
    },
    "warm_up_ms": {
-    "qsim stage 2": 9933.404,
-    "Aer, 1 thread": 10895.210586,
-    "qsim now, all cores": 1863.271,
-    "qsim now, 1 thread": 1851.138,
-    "Aer, all cores": 10735.482417
+    "threegate stage 2": 9695.398,
+    "Aer, 1 thread": 10527.283583999999,
+    "threegate now, all cores": 161.75,
+    "threegate now, 1 thread": 167.972,
+    "Aer, all cores": 10038.857362
    },
    "over_limit": [],
    "largest_difference_to_aer": {
-    "qsim stage 2": 2.2709369659423828e-05,
-    "qsim now, 1 thread": 1.6450881958007812e-05,
-    "qsim now, all cores": 1.6450881958007812e-05
+    "threegate stage 2": 2.2709369659423828e-05,
+    "threegate now, 1 thread": 1.6450881958007812e-05,
+    "threegate now, all cores": 1.6450881958007812e-05
    },
    "median_ms": {
-    "qsim stage 2": 10362.354,
-    "qsim now, 1 thread": 1935.894,
-    "qsim now, all cores": 1946.125,
-    "Aer, 1 thread": 11132.473774999999,
-    "Aer, all cores": 11309.115195
+    "threegate stage 2": 9848.429,
+    "threegate now, 1 thread": 167.683,
+    "threegate now, all cores": 167.945,
+    "Aer, 1 thread": 10550.607833,
+    "Aer, all cores": 10583.134091
    }
   },
   "random": {
    "title": "Random circuit: 24 qubits, 200 gates",
    "times_ms": {
-    "qsim stage 2": [
-     2390.024,
-     2331.747,
-     2405.724,
-     2033.408,
-     2193.67
+    "threegate stage 2": [
+     2185.14,
+     2140.128,
+     2872.975,
+     2130.543,
+     2108.917
     ],
-    "qsim now, 1 thread": [
-     1523.047,
-     1511.332,
-     1497.301,
-     1576.728,
-     1478.753
+    "threegate now, 1 thread": [
+     1434.882,
+     1418.349,
+     1404.445,
+     1405.636,
+     1402.271
     ],
-    "qsim now, all cores": [
-     672.483,
-     591.868,
-     783.236,
-     581.682,
-     585.55
+    "threegate now, all cores": [
+     643.298,
+     583.385,
+     675.641,
+     572.082,
+     579.409
     ],
     "Aer, 1 thread": [
-     8517.638960999999,
-     7802.165206,
-     7563.722731999999,
-     7115.123757,
-     7543.723603
+     8121.793887999999,
+     7963.173798,
+     7272.144673,
+     7294.5073090000005,
+     7527.976931
     ],
     "Aer, all cores": [
-     2199.200906,
-     3088.8609229999997,
-     2890.070958,
-     2860.4676329999998,
-     3338.936768
+     2204.100319,
+     2802.9496169999998,
+     2248.710888,
+     2794.2591669999997,
+     3392.538629
     ]
    },
    "warm_up_ms": {
-    "Aer, 1 thread": 8794.846279,
-    "qsim now, 1 thread": 1519.009,
-    "qsim now, all cores": 592.979,
-    "Aer, all cores": 2929.5038510000004,
-    "qsim stage 2": 2263.394
+    "Aer, 1 thread": 8166.909950999999,
+    "threegate now, 1 thread": 1424.514,
+    "threegate now, all cores": 583.202,
+    "Aer, all cores": 2705.5859419999997,
+    "threegate stage 2": 2098.054
    },
    "over_limit": [],
    "largest_difference_to_aer": {
-    "qsim stage 2": 1.0732962296700066e-09,
-    "qsim now, 1 thread": 8.475163348897752e-10,
-    "qsim now, all cores": 8.475163348897752e-10
+    "threegate stage 2": 1.0732962296700066e-09,
+    "threegate now, 1 thread": 8.475163348897752e-10,
+    "threegate now, all cores": 8.475163348897752e-10
    },
    "median_ms": {
-    "qsim stage 2": 2331.747,
-    "qsim now, 1 thread": 1511.332,
-    "qsim now, all cores": 591.868,
-    "Aer, 1 thread": 7563.722731999999,
-    "Aer, all cores": 2890.070958
+    "threegate stage 2": 2140.128,
+    "threegate now, 1 thread": 1405.636,
+    "threegate now, all cores": 583.385,
+    "Aer, 1 thread": 7527.976931,
+    "Aer, all cores": 2794.2591669999997
    }
   },
   "large": {
    "title": "Random circuit: 26 qubits, 200 gates",
    "times_ms": {
-    "qsim stage 2": [
-     7578.966,
-     8019.103,
-     8562.03,
-     8046.096,
-     8024.778
+    "threegate stage 2": [
+     7265.57,
+     7567.945,
+     8549.627,
+     7554.968,
+     7477.258
     ],
-    "qsim now, 1 thread": [
-     5700.828,
-     6010.707,
-     5728.571,
-     5907.919,
-     6181.985
+    "threegate now, 1 thread": [
+     5457.978,
+     5828.628,
+     5523.912,
+     5691.495,
+     5778.613
     ],
-    "qsim now, all cores": [
-     2446.709,
-     2346.55,
-     2319.053,
-     2339.665,
-     2330.172
+    "threegate now, all cores": [
+     2315.852,
+     2318.329,
+     2320.493,
+     2323.122,
+     2654.975
     ],
     "Aer, 1 thread": [
-     34593.984912,
-     35295.812316999996,
-     33351.813518,
-     32785.207815,
-     32126.578815999997
+     31953.893408,
+     32910.570864,
+     31668.798938,
+     30712.818682999998,
+     31032.089041
     ],
     "Aer, all cores": [
-     11755.062942,
-     10946.366038,
-     11320.730887,
-     11780.27225,
-     12008.475934
+     11162.834071000001,
+     10383.455281999999,
+     10905.889128,
+     11311.425826,
+     10986.223048
     ]
    },
    "warm_up_ms": {
-    "Aer, 1 thread": 37299.75006,
-    "qsim stage 2": 7536.276,
-    "qsim now, all cores": 2376.76,
-    "qsim now, 1 thread": 6525.156,
-    "Aer, all cores": 11860.588576
+    "Aer, 1 thread": 34427.934813,
+    "threegate stage 2": 7402.884,
+    "threegate now, all cores": 2324.045,
+    "threegate now, 1 thread": 5791.948,
+    "Aer, all cores": 10887.937751000001
    },
    "over_limit": [],
    "largest_difference_to_aer": {
-    "qsim stage 2": 7.584465833154752e-10,
-    "qsim now, 1 thread": 7.917097533116646e-10,
-    "qsim now, all cores": 7.917097533116646e-10
+    "threegate stage 2": 7.584465833154752e-10,
+    "threegate now, 1 thread": 7.917097533116646e-10,
+    "threegate now, all cores": 7.917097533116646e-10
    },
    "median_ms": {
-    "qsim stage 2": 8024.778,
-    "qsim now, 1 thread": 5907.919,
-    "qsim now, all cores": 2339.665,
-    "Aer, 1 thread": 33351.813518,
-    "Aer, all cores": 11755.062942
+    "threegate stage 2": 7554.968,
+    "threegate now, 1 thread": 5691.495,
+    "threegate now, all cores": 2320.493,
+    "Aer, 1 thread": 31668.798938,
+    "Aer, all cores": 10986.223048
    }
   }
  },
- "power_at_end": "Discharging 35%"
+ "power_at_end": "on mains, Charging 53%"
 }

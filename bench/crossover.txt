@@ -1,4 +1,4 @@
-Power: Charging 32%. Median of 9 runs in ms (fastest to slowest).
+Power: Charging 32%. Median of 9 runs in ms (shortest to longest).
 circuit               qubits                    1 thread                all 18 cores   faster
 random, 200 gates         12            0.1 (0.0 to 0.1)           0.9 (0.7 to 13.3)   1 thread, 17.10 x
 random, 200 gates         13            0.1 (0.1 to 0.2)            0.9 (0.8 to 1.1)   1 thread, 7.20 x

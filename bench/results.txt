@@ -1,24 +1,24 @@
 2027-01-01, Intel(R) Core(TM) Ultra 5 125H, 18 logical cores, Qiskit 2.6.3, Aer 0.18.4
-Battery: Discharging 43% at the start, Discharging 35% at the end
-Median of 5 runs after one warm-up (fastest to slowest).
+Power: on mains, Charging 41% at the start; on mains, Charging 53% at the end
+Median of 5 runs after one warm-up (shortest to longest).
 
 Grover's search: 17 qubits, 29,560 gates
-  qsim stage 2             10,362 ms  (10,198 to 10,701)
-  qsim now, 1 thread        1,936 ms  (1,916 to 2,129)
-  qsim now, all cores       1,946 ms  (1,927 to 2,119)
-  Aer, 1 thread            11,132 ms  (11,087 to 11,316)
-  Aer, all cores           11,309 ms  (10,993 to 11,829)
+  threegate stage 2             9,848 ms  (9,768 to 9,977)
+  threegate now, 1 thread         168 ms  (160 to 237)
+  threegate now, all cores        168 ms  (163 to 231)
+  Aer, 1 thread                10,551 ms  (10,477 to 12,213)
+  Aer, all cores               10,583 ms  (10,259 to 11,164)
 
 Random circuit: 24 qubits, 200 gates
-  qsim stage 2              2,332 ms  (2,033 to 2,406)
-  qsim now, 1 thread        1,511 ms  (1,479 to 1,577)
-  qsim now, all cores         592 ms  (582 to 783)
-  Aer, 1 thread             7,564 ms  (7,115 to 8,518)
-  Aer, all cores            2,890 ms  (2,199 to 3,339)
+  threegate stage 2             2,140 ms  (2,109 to 2,873)
+  threegate now, 1 thread       1,406 ms  (1,402 to 1,435)
+  threegate now, all cores        583 ms  (572 to 676)
+  Aer, 1 thread                 7,528 ms  (7,272 to 8,122)
+  Aer, all cores                2,794 ms  (2,204 to 3,393)
 
 Random circuit: 26 qubits, 200 gates
-  qsim stage 2              8,025 ms  (7,579 to 8,562)
-  qsim now, 1 thread        5,908 ms  (5,701 to 6,182)
-  qsim now, all cores       2,340 ms  (2,319 to 2,447)
-  Aer, 1 thread            33,352 ms  (32,127 to 35,296)
-  Aer, all cores           11,755 ms  (10,946 to 12,008)
+  threegate stage 2             7,555 ms  (7,266 to 8,550)
+  threegate now, 1 thread       5,691 ms  (5,458 to 5,829)
+  threegate now, all cores      2,320 ms  (2,316 to 2,655)
+  Aer, 1 thread                31,669 ms  (30,713 to 32,911)
+  Aer, all cores               10,986 ms  (10,383 to 11,311)

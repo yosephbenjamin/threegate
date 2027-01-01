@@ -278,3 +278,8 @@ timed next to the stage 2 version in the same minute.
   without the second one the chart would credit threegate's code with something one setting does.
 - **The laptop is on mains power**: Linux reports the adapter as online, and the battery went from 27% to 36% during
   the first measurements. `bench.py` now writes down the power source at the start and at the end.
+- **`make bench` ran in full** on mains power (41% at the start, 53% at the end), and all final states match Aer's.
+  The search takes 168 ms, against 10,551 for Aer on one thread. On the random circuits the times stayed close to
+  those of stage 3, which ran on battery.
+- **The word for the range in the tables** is now "shortest to longest".
+- **The final polish is complete.** Real output is in `RESULTS-4.md`.

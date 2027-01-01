@@ -44,7 +44,7 @@ def main():
                        stdout=subprocess.DEVNULL)
         circuits.append((f"search, n = {n}", 2 * n - 3, path))
 
-    lines = [f"Power: {power()}. Median of {RUNS} runs in ms (fastest to slowest).",
+    lines = [f"Power: {power()}. Median of {RUNS} runs in ms (shortest to longest).",
              f"{'circuit':<22}{'qubits':>6}{'1 thread':>28}{f'all {CORES} cores':>28}   faster"]
     print("\n".join(lines), flush=True)
     order = random.Random(SEED)
