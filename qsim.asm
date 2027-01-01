@@ -106,6 +106,9 @@ text_len:   resq 1                  ; bytes in the circuit file
 out_fd:     resq 1                  ; file that flush writes to
 out_len:    resq 1                  ; bytes waiting in outbuf
 is_bench:   resq 1                  ; 1 = --bench was given
+is_scalar:  resq 1                  ; 1 = --scalar was given: the old code path
+run_qubit:  resq 1                  ; the qubit of the T gates that are waiting
+run_length: resq 1                  ; how many T gates are waiting
 started:    resq 1                  ; --bench: the clock before the first gate
 clock:      resq 2                  ; the kernel's answer: seconds, nanoseconds
 search_n:   resq 1                  ; --grover: number of search qubits, n
@@ -140,6 +143,20 @@ bar_scale:  dq 42.0                 ; BAR_WIDTH
 per_mille:  dq 1000.0               ; 12.3% is 123 thousandths
 millionth:  dq 1.0e6
 two_to_m53: dq 0x3CA0000000000000   ; 2^-53 as a float64
+; How to apply k T gates at once to an amplitude (x, y); see scalar_turn.
+; Each row holds masks that flip a sign, or keep a number or drop it.
+FLIP        equ 0x80000000          ; flips a sign
+KEEP        equ 0xFFFFFFFF          ; keeps a number; 0 drops it
+align 16
+turns:                              ; for (x, y), for (y, x), signs for even k
+    dd    0,    0,    0,    0,    0,    0, 0, 0   ; k = 0: not used
+    dd    0,    0, FLIP,    0,    0,    0, 0, 0   ; 1: ( x - y,  y + x) / sqrt(2)
+    dd    0,    0, KEEP, KEEP, FLIP,    0, 0, 0   ; 2: (-y, x)
+    dd FLIP, FLIP, FLIP,    0,    0,    0, 0, 0   ; 3: (-x - y, -y + x) / sqrt(2)
+    dd KEEP, KEEP,    0,    0, FLIP, FLIP, 0, 0   ; 4: (-x, -y)
+    dd FLIP, FLIP,    0, FLIP,    0,    0, 0, 0   ; 5: (-x + y, -y - x) / sqrt(2)
+    dd    0,    0, KEEP, KEEP,    0, FLIP, 0, 0   ; 6: (y, -x)
+    dd    0,    0,    0, FLIP,    0,    0, 0, 0   ; 7: ( x + y,  y - x) / sqrt(2)
 half_second: dq 0, 500000000        ; seconds, nanoseconds
 str_name:   db "qsim: ", 0
 str_line:   db "line ", 0
@@ -148,6 +165,7 @@ str_qubits: db "qubits ", 0
 str_grover: db "--grover", 0
 str_save:   db "--save", 0
 str_bench:  db "--bench", 0
+str_scalar: db "--scalar", 0
 ; The best number of rounds for n = 0 to 10 (0 and 1 are not used).
 round_table: db 0, 0, 1, 2, 3, 4, 6, 8, 12, 17, 25
 
@@ -229,12 +247,19 @@ take_options:
     lea rsi, [str_bench]
     call same_text
     je .bench
+    mov rdi, [r8-8]
+    lea rsi, [str_scalar]
+    call same_text
+    je .scalar
     mov rdi, [r8-8]                 ; not an option: keep it
     mov [r9], rdi
     add r9, 8
     jmp .next
 .bench:
     mov qword [is_bench], 1
+    jmp .next
+.scalar:
+    mov qword [is_scalar], 1
     jmp .next
 .done:
     mov qword [r9], 0               ; the list still ends with a 0
@@ -404,7 +429,7 @@ process_circuit:
 .end_of_text:
     cmp qword [num_qubits], 0
     je err_no_qubits
-    ret
+    jmp finish_run                  ; T gates may still be waiting
 
 ; skip_blanks: move rbx past spaces, tabs and carriage returns.
 skip_blanks:
@@ -491,6 +516,41 @@ alloc_state:
 ; GATES
 ; ============================================================================
 
+; The program calls gate_h, gate_t and gate_cx. T gates are not applied at
+; once: as long as the next gate is a T on the same qubit, gate_t only counts.
+; Anything else first calls finish_run, which applies the whole run in one pass.
+; With --scalar nothing waits, and every T is a pass of its own.
+
+; gate_t: T on qubit q (rdi).
+gate_t:
+    cmp qword [is_scalar], 0
+    jne scalar_t
+    cmp qword [run_length], 0
+    je .new
+    cmp rdi, [run_qubit]
+    je .count
+    push rdi                        ; a run on another qubit ends here
+    call finish_run
+    pop rdi
+.new:
+    mov [run_qubit], rdi
+.count:
+    inc qword [run_length]
+    ret
+
+; finish_run: apply the T gates that are waiting, if there are any.
+finish_run:
+    mov rcx, [run_length]
+    mov qword [run_length], 0
+    and ecx, 7                      ; eight T gates do nothing
+    jz .done
+    mov rdi, [run_qubit]
+    cmp ecx, 1
+    je scalar_t
+    jmp scalar_turn
+.done:
+    ret
+
 ; gate_h: H on qubit q (rdi).
 ; Indexes that differ only in bit q form a pair (i, j), with j = i + 2^q:
 ;   a_i' = (a_i + a_j) / sqrt(2)        a_j' = (a_i - a_j) / sqrt(2)
@@ -503,6 +563,9 @@ alloc_state:
 ;   xmm0 = a_i and later a_i',  xmm1 = a_j,  xmm2 = a_j',  xmm3 = 1/sqrt(2)
 ; An xmm register holds four floats; we use the low two, as (real, imaginary).
 gate_h:
+    push rdi
+    call finish_run
+    pop rdi
     mov ecx, edi
     mov r8d, 1
     shl r8, cl
@@ -530,7 +593,7 @@ gate_h:
     jb .block
     ret
 
-; gate_t: T on qubit q (rdi).
+; scalar_t: T on qubit q (rdi).
 ; Every amplitude whose bit q is 1 is multiplied by (1 + i)/sqrt(2):
 ;   (x + iy)(1 + i)/sqrt(2) = ((x - y) + i(x + y)) / sqrt(2)
 ; The blocks are the same as in gate_h; here only the second half changes.
@@ -538,7 +601,7 @@ gate_h:
 ;   r10 = index of the amplitude,  r11 = end of the block
 ;   xmm0 = (x, y),  xmm1 = (-y, x)
 ;   xmm3 = 1/sqrt(2),  xmm4 = mask that flips the sign of the first float
-gate_t:
+scalar_t:
     mov ecx, edi
     mov r8d, 1
     shl r8, cl
@@ -563,11 +626,67 @@ gate_t:
     jb .block
     ret
 
+; scalar_turn: a run of k T gates on qubit q (rdi), in one pass. k is in rcx,
+; from 1 to 7. T twice is a multiplication by i, which turns (x, y) into
+; (-y, x). So an even run only swaps and flips signs, without any arithmetic:
+;   the result is (x, y) or (y, x), with some signs flipped
+; and an odd run needs one multiplication, not k:
+;   the result is ((x, y) + (y, x), with some signs flipped first) / sqrt(2)
+; The table `turns` says what to flip or keep for each k. The loops are the
+; same as in scalar_t.
+;   xmm0 = (x, y),  xmm1 = (y, x),  xmm3 = 1/sqrt(2)
+;   xmm4, xmm5 = the masks for xmm0 and xmm1,  xmm6 = the signs for even k
+scalar_turn:
+    mov eax, ecx
+    shl eax, 5                      ; 32 bytes for each k
+    lea rsi, [turns]
+    movsd xmm4, [rsi+rax]
+    movsd xmm5, [rsi+rax+8]
+    movsd xmm6, [rsi+rax+16]
+    movaps xmm3, [inv_sqrt2]
+    mov eax, ecx                    ; k, to test for odd or even below
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    mov r10, r8
+.block:
+    lea r11, [r10+r8]
+.next:
+    movsd xmm0, [r12+r10*8]
+    movaps xmm1, xmm0
+    shufps xmm1, xmm1, 0xE1
+    test al, 1
+    jz .even
+    xorps xmm0, xmm4
+    xorps xmm1, xmm5
+    addps xmm0, xmm1
+    mulps xmm0, xmm3
+    jmp .store
+.even:
+    andps xmm0, xmm4                ; one of the two becomes 0
+    andps xmm1, xmm5
+    orps xmm0, xmm1
+    xorps xmm0, xmm6
+.store:
+    movsd [r12+r10*8], xmm0
+    inc r10
+    cmp r10, r11
+    jb .next
+    add r10, r8
+    cmp r10, r13
+    jb .block
+    ret
+
 ; gate_cx: CNOT with control qubit c (rdi) and target qubit t (rsi).
 ; For each index i with bit c = 1 and bit t = 0, swap a_i and a_(i + 2^t).
 ;   r8  = 2^c,  r9 = 2^t,  r10 = 2^c + 2^t (both bits)
 ;   r11 = i,  rax and rdx = the two amplitudes, moved as plain 8-byte values
 gate_cx:
+    push rdi
+    push rsi
+    call finish_run
+    pop rsi
+    pop rdi
     mov ecx, edi
     mov r8d, 1
     shl r8, cl
@@ -1033,6 +1152,7 @@ show_round:
 .show:
     push rbx
     push rbp
+    call finish_run                 ; the state must be up to date
     call find_chances
 
     cmp qword [round], 0

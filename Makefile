@@ -15,6 +15,7 @@ size: qsim
 test: qsim size
 	$(PYTHON) tests/test_qsim.py
 	$(PYTHON) tests/test_grover.py
+	$(PYTHON) tests/test_speed.py
 
 # 28 qubits: needs about 2.5 GiB of free memory and 2 GiB of disk.
 test-big: qsim

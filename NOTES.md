@@ -144,3 +144,21 @@ So about nine tenths of the time goes to numbers that should be zero.
 - **`bench/old/qsim.asm`** is the stage 2 source plus `--bench`, and is committed so that `make bench` works
   from a fresh clone. The binary is not.
 - `--bench` cannot be combined with an output file or with `--grover`.
+
+## Log
+
+Times are medians in ms. The laptop warms up and slows by about 10% during long sessions, so each row was
+timed next to the stage 2 version in the same minute.
+
+- **Preparation done**: the tag, `--bench`, the old copy, the starting times and the reason for the slowness.
+- **Step 1, merging, took two attempts.** The first multiplied every amplitude by the cosine and sine of
+  k × 45°. It halved the number of passes and still made the search slower (11050 against 9900), because
+  every multiplication that meets a denormal is slow. The second uses T·T = i: an even run only swaps
+  and flips signs, and an odd run needs one multiplication by 1/sqrt(2). That is also more exact.
+
+| after step 1 | Grover | random | large |
+|---|---|---|---|
+| stage 2 | 9872 | 2104 | 7361 |
+| now | 4316 | 2076 | 7355 |
+
+  The random circuits have almost no runs of T, so they gain nothing. The search is 2.3 times faster.
