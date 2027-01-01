@@ -4,6 +4,7 @@
 ;
 ;   ./qsim circuit.txt            print the non-zero amplitudes
 ;   ./qsim circuit.txt out.bin    write the full state to a file
+;   ./qsim circuit.txt --bench    print only the time the gates took, in ms
 ;   ./qsim --grover 5 19          search for 19 among 2^5 numbers, on screen
 ;   ./qsim --grover 5 19 --save out.txt    also save the circuit it runs
 ;
@@ -43,6 +44,7 @@ SYS_MMAP    equ 9
 SYS_IOCTL   equ 16
 SYS_SLEEP   equ 35                  ; nanosleep
 SYS_EXIT    equ 60
+SYS_CLOCK   equ 228                 ; clock_gettime
 SYS_RANDOM  equ 318                 ; getrandom
 
 EINTR       equ 4                   ; "interrupted, please try again"
@@ -103,6 +105,9 @@ qubit_b:    resq 1                  ; second qubit (the target of cx)
 text_len:   resq 1                  ; bytes in the circuit file
 out_fd:     resq 1                  ; file that flush writes to
 out_len:    resq 1                  ; bytes waiting in outbuf
+is_bench:   resq 1                  ; 1 = --bench was given
+started:    resq 1                  ; --bench: the clock before the first gate
+clock:      resq 2                  ; the kernel's answer: seconds, nanoseconds
 search_n:   resq 1                  ; --grover: number of search qubits, n
 target:     resq 1                  ; --grover: the number to look for
 rounds:     resq 1                  ; --grover: how many rounds, K
@@ -142,6 +147,7 @@ str_colon:  db ": ", 0
 str_qubits: db "qubits ", 0
 str_grover: db "--grover", 0
 str_save:   db "--save", 0
+str_bench:  db "--bench", 0
 ; The best number of rounds for n = 0 to 10 (0 and 1 are not used).
 round_table: db 0, 0, 1, 2, 3, 4, 6, 8, 12, 17, 25
 
@@ -153,6 +159,10 @@ section .text
 ;   [rsp+8] = program name, [rsp+16] = first argument, [rsp+24] = second
 ; The list ends with a 0, so [rsp+24] is 0 when there is no second argument.
 _start:
+    cmp qword [rsp], 2
+    jb err_usage
+    mov rdi, rsp
+    call take_options
     mov rax, [rsp]
     cmp rax, 2
     jb err_usage
@@ -167,19 +177,82 @@ _start:
     mov [in_path], rax
     mov rax, [rsp+24]
     mov [out_path], rax
-
+    test rax, rax
+    jz .paths_ok
+    cmp qword [is_bench], 0
+    jne err_usage                   ; --bench writes no output file
+.paths_ok:
     call read_circuit
     xor r14d, r14d                  ; pass 1: only check the circuit
     call process_circuit
     call open_output                ; find a bad output path before the work
     call alloc_state
     mov r14d, 1                     ; pass 2: apply the gates
+    call read_clock
+    mov [started], rax
     call process_circuit
+    cmp qword [is_bench], 0
+    jne .bench
     call write_output
-
+    jmp .exit
+.bench:
+    call read_clock
+    sub rax, [started]
+    add rax, 500                    ; to the nearest microsecond
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    mov r9d, 3                      ; microseconds with three decimals: ms
+    xor r10d, r10d
+    call put_number
+    mov al, NEWLINE
+    call put_char
+    call flush
+.exit:
     mov eax, SYS_EXIT
     xor edi, edi                    ; exit code 0
     syscall
+
+; take_options: take the options that may stand anywhere out of the command
+; line, so that the code after it sees only the other arguments.
+;   rdi = address of the argument count, with the arguments after it
+;   r8 = next argument to look at,  r9 = where the next one we keep goes
+take_options:
+    mov r10, rdi
+    lea r8, [rdi+16]                ; step over the count and the program name
+    mov r9, r8
+.next:
+    mov rdi, [r8]
+    add r8, 8
+    test rdi, rdi
+    jz .done
+    lea rsi, [str_bench]
+    call same_text
+    je .bench
+    mov rdi, [r8-8]                 ; not an option: keep it
+    mov [r9], rdi
+    add r9, 8
+    jmp .next
+.bench:
+    mov qword [is_bench], 1
+    jmp .next
+.done:
+    mov qword [r9], 0               ; the list still ends with a 0
+    sub r9, r10
+    shr r9, 3
+    dec r9
+    mov [r10], r9                   ; how many are left
+    ret
+
+; read_clock: nanoseconds on the monotonic clock, in rax.
+read_clock:
+    mov eax, SYS_CLOCK
+    mov edi, 1                      ; CLOCK_MONOTONIC
+    lea rsi, [clock]
+    syscall
+    imul rax, [clock], 1000000000
+    add rax, [clock+8]
+    ret
 
 ; ============================================================================
 ; READING THE FILE
@@ -527,6 +600,8 @@ gate_cx:
 ; _start, so the command line is still on the stack:
 ;   [rsp+24] = n, [rsp+32] = target, [rsp+40] = --save, [rsp+48] = file name
 grover:
+    cmp qword [is_bench], 0
+    jne err_grover                  ; --bench is for circuit files
     mov rax, [rsp]
     cmp rax, 4
     je .numbers

@@ -1,0 +1,1517 @@
+; ============================================================================
+; qsim - a state-vector quantum simulator for Linux x86-64, in NASM.
+; No libc and no libraries: the program talks to the kernel with `syscall`.
+;
+;   ./qsim circuit.txt            print the non-zero amplitudes
+;   ./qsim circuit.txt out.bin    write the full state to a file
+;   ./qsim circuit.txt --bench    print only the time the gates took, in ms
+;   ./qsim --grover 5 19          search for 19 among 2^5 numbers, on screen
+;   ./qsim --grover 5 19 --save out.txt    also save the circuit it runs
+;
+; THE STATE
+;   n qubits need N = 2^n complex numbers ("amplitudes"). Each one is two
+;   float32 values, real then imaginary, so 8 bytes. Amplitude i is at
+;   address  state + i*8.  Qubit q is bit q of the index i.
+;
+; SYSCALLS
+;   rax = syscall number; arguments in rdi, rsi, rdx, r10, r8, r9.
+;   The result comes back in rax; a negative value is an error code.
+;   The kernel overwrites rcx and r11, and keeps every other register.
+;
+; REGISTERS THAT KEEP ONE MEANING THROUGH THE WHOLE PROGRAM
+;   r12 = address of the state
+;   r13 = N, the number of amplitudes
+;   r14 = 0 while checking the circuit, 1 while running it
+;   r15 = current line number in the circuit file (for error messages)
+;   rbx = reading position in the circuit text
+;   rbp = end of the circuit text
+; After the circuit has run, rbx, rbp and r15 are reused for printing.
+; With --grover there is no circuit text, and the meanings are:
+;   r14 = 0 while saving the circuit, 1 while running it
+;   r15 = number of gates so far
+;   rbx, rbp = loop counters; every function there gives them back unchanged
+; All other registers are scratch: any `call` may change them.
+; ============================================================================
+
+default rel
+global _start
+
+SYS_READ    equ 0
+SYS_WRITE   equ 1
+SYS_OPEN    equ 2
+SYS_CLOSE   equ 3
+SYS_MMAP    equ 9
+SYS_IOCTL   equ 16
+SYS_SLEEP   equ 35                  ; nanosleep
+SYS_EXIT    equ 60
+SYS_CLOCK   equ 228                 ; clock_gettime
+SYS_RANDOM  equ 318                 ; getrandom
+
+EINTR       equ 4                   ; "interrupted, please try again"
+MAX_QUBITS  equ 28
+MAX_TEXT    equ 16*1024*1024        ; largest circuit file, in bytes
+OUTBUF_SIZE equ 65536
+NEWLINE     equ 10
+ESCAPE      equ 27                  ; starts a command to the terminal
+BAR_WIDTH   equ 42                  ; characters in a full bar
+ROW_WIDTH   equ 2 + 6 + 2 + BAR_WIDTH + 1 + 7   ; the widest line of a frame
+
+; ---------------------------------------------------------------------------
+; Error macros. Each makes a label to jump to, which prints a message and
+; exits with code 1. The text goes in .rodata, then we return to .text.
+;   FILE_ERROR label, "text"   ->  qsim: text
+;   LINE_ERROR label, "text"   ->  qsim: line 12: text
+; ---------------------------------------------------------------------------
+%macro FILE_ERROR 2
+%1:
+    lea rsi, [%%text]
+    jmp die
+section .rodata
+%%text: db %2, 0
+section .text
+%endmacro
+
+%macro LINE_ERROR 2
+%1:
+    lea rsi, [%%text]
+    jmp die_line
+section .rodata
+%%text: db %2, 0
+section .text
+%endmacro
+
+; SAY "text": add the text to the output. Changes what put_str changes.
+%macro SAY 1+
+section .rodata
+%%text: db %1, 0
+section .text
+    lea rsi, [%%text]
+    call put_str
+%endmacro
+
+; SAY_NUMBER [variable]: add a whole number.
+%macro SAY_NUMBER 1
+    mov rax, %1
+    call put_uint
+%endmacro
+
+; ---------------------------------------------------------------------------
+section .bss                        ; memory that starts as zero
+in_path:    resq 1                  ; address of the circuit file name
+out_path:   resq 1                  ; address of the output name, 0 if none
+num_qubits: resq 1                  ; 0 until a `qubits` line has been read
+qubit_a:    resq 1                  ; first qubit of the current gate
+qubit_b:    resq 1                  ; second qubit (the target of cx)
+text_len:   resq 1                  ; bytes in the circuit file
+out_fd:     resq 1                  ; file that flush writes to
+out_len:    resq 1                  ; bytes waiting in outbuf
+is_bench:   resq 1                  ; 1 = --bench was given
+started:    resq 1                  ; --bench: the clock before the first gate
+clock:      resq 2                  ; the kernel's answer: seconds, nanoseconds
+search_n:   resq 1                  ; --grover: number of search qubits, n
+target:     resq 1                  ; --grover: the number to look for
+rounds:     resq 1                  ; --grover: how many rounds, K
+round:      resq 1                  ; --grover: rounds finished so far
+measured:   resq 1                  ; --grover: the number we measured
+first_row:  resq 1                  ; --grover: first number in the picture
+row_count:  resq 1                  ; --grover: how many numbers it shows
+label_size: resq 1                  ; --grover: characters for a number
+frame_size: resq 1                  ; --grover: lines in one frame
+is_screen:  resq 1                  ; --grover: 1 = a terminal, so pause
+redraw:     resq 1                  ; --grover: 1 = draw over the last frame
+window:     resw 4                  ; terminal size: rows, columns, 2 unused
+random:     resq 1                  ; 8 random bytes from the kernel
+total:      resq 1                  ; float64: sum of all the chances
+chance:     resq 1024               ; float64: the chance of each number
+tof_a:      resq 1                  ; the three qubits of the current Toffoli
+tof_b:      resq 1
+tof_c:      resq 1
+numbuf:     resb 32                 ; space to build one number as text
+outbuf:     resb OUTBUF_SIZE        ; text waiting to be written
+text:       resb MAX_TEXT + 1       ; the circuit file, plus one newline
+
+; ---------------------------------------------------------------------------
+section .rodata                     ; constants
+align 16
+inv_sqrt2:  dd 0.70710678118654752, 0.70710678118654752, 0.0, 0.0
+flip_first: dd 0x80000000, 0, 0, 0  ; only the sign bit of the first float
+ten_to_10:  dq 1.0e10
+bar_scale:  dq 42.0                 ; BAR_WIDTH
+per_mille:  dq 1000.0               ; 12.3% is 123 thousandths
+millionth:  dq 1.0e6
+two_to_m53: dq 0x3CA0000000000000   ; 2^-53 as a float64
+half_second: dq 0, 500000000        ; seconds, nanoseconds
+str_name:   db "qsim: ", 0
+str_line:   db "line ", 0
+str_colon:  db ": ", 0
+str_qubits: db "qubits ", 0
+str_grover: db "--grover", 0
+str_save:   db "--save", 0
+str_bench:  db "--bench", 0
+; The best number of rounds for n = 0 to 10 (0 and 1 are not used).
+round_table: db 0, 0, 1, 2, 3, 4, 6, 8, 12, 17, 25
+
+; ============================================================================
+section .text
+
+; The kernel starts us with the command line on the stack:
+;   [rsp] = argument count (the program name counts as one)
+;   [rsp+8] = program name, [rsp+16] = first argument, [rsp+24] = second
+; The list ends with a 0, so [rsp+24] is 0 when there is no second argument.
+_start:
+    cmp qword [rsp], 2
+    jb err_usage
+    mov rdi, rsp
+    call take_options
+    mov rax, [rsp]
+    cmp rax, 2
+    jb err_usage
+    mov rdi, [rsp+16]
+    lea rsi, [str_grover]
+    call same_text
+    je grover                       ; the first argument is --grover
+    mov rax, [rsp]
+    cmp rax, 3
+    ja err_usage
+    mov rax, [rsp+16]
+    mov [in_path], rax
+    mov rax, [rsp+24]
+    mov [out_path], rax
+    test rax, rax
+    jz .paths_ok
+    cmp qword [is_bench], 0
+    jne err_usage                   ; --bench writes no output file
+.paths_ok:
+    call read_circuit
+    xor r14d, r14d                  ; pass 1: only check the circuit
+    call process_circuit
+    call open_output                ; find a bad output path before the work
+    call alloc_state
+    mov r14d, 1                     ; pass 2: apply the gates
+    call read_clock
+    mov [started], rax
+    call process_circuit
+    cmp qword [is_bench], 0
+    jne .bench
+    call write_output
+    jmp .exit
+.bench:
+    call read_clock
+    sub rax, [started]
+    add rax, 500                    ; to the nearest microsecond
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    mov r9d, 3                      ; microseconds with three decimals: ms
+    xor r10d, r10d
+    call put_number
+    mov al, NEWLINE
+    call put_char
+    call flush
+.exit:
+    mov eax, SYS_EXIT
+    xor edi, edi                    ; exit code 0
+    syscall
+
+; take_options: take the options that may stand anywhere out of the command
+; line, so that the code after it sees only the other arguments.
+;   rdi = address of the argument count, with the arguments after it
+;   r8 = next argument to look at,  r9 = where the next one we keep goes
+take_options:
+    mov r10, rdi
+    lea r8, [rdi+16]                ; step over the count and the program name
+    mov r9, r8
+.next:
+    mov rdi, [r8]
+    add r8, 8
+    test rdi, rdi
+    jz .done
+    lea rsi, [str_bench]
+    call same_text
+    je .bench
+    mov rdi, [r8-8]                 ; not an option: keep it
+    mov [r9], rdi
+    add r9, 8
+    jmp .next
+.bench:
+    mov qword [is_bench], 1
+    jmp .next
+.done:
+    mov qword [r9], 0               ; the list still ends with a 0
+    sub r9, r10
+    shr r9, 3
+    dec r9
+    mov [r10], r9                   ; how many are left
+    ret
+
+; read_clock: nanoseconds on the monotonic clock, in rax.
+read_clock:
+    mov eax, SYS_CLOCK
+    mov edi, 1                      ; CLOCK_MONOTONIC
+    lea rsi, [clock]
+    syscall
+    imul rax, [clock], 1000000000
+    add rax, [clock+8]
+    ret
+
+; ============================================================================
+; READING THE FILE
+; ============================================================================
+
+; read_circuit: load the whole file into `text` and add a final newline, so
+; that every line, even the last, is sure to end with one.
+;   r8 = file descriptor, r9 = bytes read so far
+read_circuit:
+    mov eax, SYS_OPEN
+    mov rdi, [in_path]
+    xor esi, esi                    ; O_RDONLY
+    xor edx, edx
+    syscall
+    test rax, rax
+    js err_open
+    mov r8, rax
+    xor r9d, r9d
+.more:
+    xor eax, eax                    ; SYS_READ
+    mov rdi, r8
+    lea rsi, [text]
+    add rsi, r9                     ; continue after what we already have
+    mov edx, MAX_TEXT + 1
+    sub rdx, r9                     ; space left
+    syscall
+    cmp rax, -EINTR
+    je .more
+    test rax, rax
+    js err_read
+    jz .done                        ; 0 bytes means end of file
+    add r9, rax
+    cmp r9, MAX_TEXT
+    ja err_too_large
+    jmp .more
+.done:
+    mov [text_len], r9
+    lea rsi, [text]
+    mov byte [rsi+r9], NEWLINE
+    mov eax, SYS_CLOSE
+    mov rdi, r8
+    syscall
+    ret
+
+; process_circuit: go through the text line by line. It always checks every
+; line; it applies the gates only when r14 = 1.
+process_circuit:
+    lea rbx, [text]
+    mov rbp, rbx
+    add rbp, [text_len]
+    xor r15d, r15d                  ; line number
+    mov qword [num_qubits], 0
+.next_line:
+    cmp rbx, rbp
+    jae .end_of_text
+    inc r15
+    call skip_blanks
+    mov al, [rbx]
+    cmp al, NEWLINE
+    je .empty_line
+    cmp al, '#'
+    je .comment
+
+    ; Read one word: rsi = where it starts, rcx = its length.
+    mov rsi, rbx
+.word:
+    inc rbx
+    cmp byte [rbx], ' '             ; space, tab, CR and newline are all <= ' '
+    ja .word
+    mov rcx, rbx
+    sub rcx, rsi
+
+    ; Which instruction is it? Compare the length first, then the letters.
+    cmp rcx, 1
+    je .one_letter
+    cmp rcx, 2
+    je .two_letters
+    cmp rcx, 6
+    jne err_gate
+    cmp dword [rsi], 'qubi'
+    jne err_gate
+    cmp word [rsi+4], 'ts'
+    jne err_gate
+
+    ; qubits n
+    cmp qword [num_qubits], 0
+    jne err_twice
+    call read_number
+    cmp rax, 1
+    jb err_count
+    cmp rax, MAX_QUBITS
+    ja err_count
+    mov [num_qubits], rax
+    call end_line
+    jmp .next_line
+
+.one_letter:
+    cmp byte [rsi], 'h'
+    je .h
+    cmp byte [rsi], 't'
+    je .t
+    jmp err_gate
+.two_letters:
+    cmp word [rsi], 'cx'
+    je .cx
+    jmp err_gate
+
+.h: call read_qubit
+    mov [qubit_a], rax
+    call end_line
+    test r14, r14
+    jz .next_line                   ; only checking
+    mov rdi, [qubit_a]
+    call gate_h
+    jmp .next_line
+
+.t: call read_qubit
+    mov [qubit_a], rax
+    call end_line
+    test r14, r14
+    jz .next_line
+    mov rdi, [qubit_a]
+    call gate_t
+    jmp .next_line
+
+.cx:
+    call read_qubit
+    mov [qubit_a], rax
+    call read_qubit
+    mov [qubit_b], rax
+    cmp rax, [qubit_a]
+    je err_same
+    call end_line
+    test r14, r14
+    jz .next_line
+    mov rdi, [qubit_a]              ; control
+    mov rsi, [qubit_b]              ; target
+    call gate_cx
+    jmp .next_line
+
+.comment:                           ; skip everything up to the newline
+    inc rbx
+    cmp byte [rbx], NEWLINE
+    jne .comment
+.empty_line:
+    inc rbx                         ; step over the newline
+    jmp .next_line
+
+.end_of_text:
+    cmp qword [num_qubits], 0
+    je err_no_qubits
+    ret
+
+; skip_blanks: move rbx past spaces, tabs and carriage returns.
+skip_blanks:
+    mov al, [rbx]
+    cmp al, ' '
+    je .skip
+    cmp al, 9                       ; tab
+    je .skip
+    cmp al, 13                      ; carriage return
+    je .skip
+    ret
+.skip:
+    inc rbx
+    jmp skip_blanks
+
+; end_line: nothing but blanks may be left on this line. Steps to the next.
+end_line:
+    call skip_blanks
+    cmp byte [rbx], NEWLINE
+    jne err_extra
+    inc rbx
+    ret
+
+; read_number: read a decimal number into rax.
+;   rdx = value of the current digit
+; Huge numbers are held at 1000000: still out of range, but no overflow.
+read_number:
+    call skip_blanks
+    xor eax, eax
+    movzx edx, byte [rbx]
+    sub edx, '0'
+    cmp edx, 9                      ; unsigned, so characters below '0' fail too
+    ja err_number
+.digit:
+    imul rax, rax, 10
+    add rax, rdx
+    cmp rax, 1000000
+    jbe .small
+    mov eax, 1000000
+.small:
+    inc rbx
+    movzx edx, byte [rbx]
+    sub edx, '0'
+    cmp edx, 9
+    jbe .digit
+    cmp byte [rbx], ' '             ; "3x" is not a number
+    ja err_number
+    ret
+
+; read_qubit: read a qubit number into rax and check its range.
+read_qubit:
+    cmp qword [num_qubits], 0
+    je err_order
+    call read_number
+    cmp rax, [num_qubits]
+    jae err_range
+    ret
+
+; ============================================================================
+; THE STATE
+; ============================================================================
+
+; alloc_state: ask the kernel for N*8 bytes. Fresh memory is all zero, so
+; only amplitude 0 has to be set, to 1 + 0i.
+alloc_state:
+    mov rcx, [num_qubits]
+    mov r13d, 1
+    shl r13, cl                     ; N = 2^n
+    mov eax, SYS_MMAP
+    xor edi, edi                    ; any address
+    lea rsi, [r13*8]                ; size in bytes
+    mov edx, 3                      ; PROT_READ | PROT_WRITE
+    mov r10d, 0x22                  ; MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1                      ; no file behind it
+    xor r9d, r9d
+    syscall
+    cmp rax, -4095                  ; -4095 to -1 are error codes
+    jae err_memory
+    mov r12, rax
+    mov dword [r12], __?float32?__(1.0)
+    ret
+
+; ============================================================================
+; GATES
+; ============================================================================
+
+; gate_h: H on qubit q (rdi).
+; Indexes that differ only in bit q form a pair (i, j), with j = i + 2^q:
+;   a_i' = (a_i + a_j) / sqrt(2)        a_j' = (a_i - a_j) / sqrt(2)
+; The array splits into blocks of 2 * 2^q amplitudes. In each block, the
+; first half has bit q = 0 (all the i) and the second half has it = 1 (all
+; the j).
+;   r8  = 2^q, the distance from i to j
+;   r9  = start of the current block
+;   r10 = i,  rdx = j,  r11 = end of the first half
+;   xmm0 = a_i and later a_i',  xmm1 = a_j,  xmm2 = a_j',  xmm3 = 1/sqrt(2)
+; An xmm register holds four floats; we use the low two, as (real, imaginary).
+gate_h:
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    movaps xmm3, [inv_sqrt2]
+    xor r9d, r9d
+.block:
+    mov r10, r9
+    lea r11, [r9+r8]
+.pair:
+    lea rdx, [r10+r8]
+    movsd xmm0, [r12+r10*8]         ; movsd copies 8 bytes: one amplitude
+    movsd xmm1, [r12+rdx*8]
+    movaps xmm2, xmm0
+    addps xmm0, xmm1                ; a_i + a_j
+    subps xmm2, xmm1                ; a_i - a_j
+    mulps xmm0, xmm3
+    mulps xmm2, xmm3
+    movsd [r12+r10*8], xmm0
+    movsd [r12+rdx*8], xmm2
+    inc r10
+    cmp r10, r11
+    jb .pair
+    lea r9, [r11+r8]                ; next block: skip the second half
+    cmp r9, r13
+    jb .block
+    ret
+
+; gate_t: T on qubit q (rdi).
+; Every amplitude whose bit q is 1 is multiplied by (1 + i)/sqrt(2):
+;   (x + iy)(1 + i)/sqrt(2) = ((x - y) + i(x + y)) / sqrt(2)
+; The blocks are the same as in gate_h; here only the second half changes.
+;   r8  = 2^q
+;   r10 = index of the amplitude,  r11 = end of the block
+;   xmm0 = (x, y),  xmm1 = (-y, x)
+;   xmm3 = 1/sqrt(2),  xmm4 = mask that flips the sign of the first float
+gate_t:
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    movaps xmm3, [inv_sqrt2]
+    movaps xmm4, [flip_first]
+    mov r10, r8                     ; second half of the first block
+.block:
+    lea r11, [r10+r8]
+.next:
+    movsd xmm0, [r12+r10*8]         ; (x, y)
+    movaps xmm1, xmm0
+    shufps xmm1, xmm1, 0xE1         ; swap the low two floats: (y, x)
+    xorps xmm1, xmm4                ; (-y, x)
+    addps xmm0, xmm1                ; (x - y, y + x)
+    mulps xmm0, xmm3
+    movsd [r12+r10*8], xmm0
+    inc r10
+    cmp r10, r11
+    jb .next
+    add r10, r8                     ; skip the first half of the next block
+    cmp r10, r13
+    jb .block
+    ret
+
+; gate_cx: CNOT with control qubit c (rdi) and target qubit t (rsi).
+; For each index i with bit c = 1 and bit t = 0, swap a_i and a_(i + 2^t).
+;   r8  = 2^c,  r9 = 2^t,  r10 = 2^c + 2^t (both bits)
+;   r11 = i,  rax and rdx = the two amplitudes, moved as plain 8-byte values
+gate_cx:
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    mov ecx, esi
+    mov r9d, 1
+    shl r9, cl
+    lea r10, [r8+r9]
+    xor r11d, r11d
+.next:
+    mov rax, r11
+    and rax, r10                    ; keep only bits c and t of i
+    cmp rax, r8                     ; is c = 1 and t = 0?
+    jne .skip
+    lea rcx, [r11+r9]               ; the partner, i + 2^t
+    mov rax, [r12+r11*8]
+    mov rdx, [r12+rcx*8]
+    mov [r12+r11*8], rdx
+    mov [r12+rcx*8], rax
+.skip:
+    inc r11
+    cmp r11, r13
+    jb .next
+    ret
+
+; ============================================================================
+; GROVER'S SEARCH: THE COMMAND
+; ============================================================================
+
+; grover: run `qsim --grover n target [--save file]`. We arrive by a jump from
+; _start, so the command line is still on the stack:
+;   [rsp+24] = n, [rsp+32] = target, [rsp+40] = --save, [rsp+48] = file name
+grover:
+    cmp qword [is_bench], 0
+    jne err_grover                  ; --bench is for circuit files
+    mov rax, [rsp]
+    cmp rax, 4
+    je .numbers
+    cmp rax, 6
+    jne err_grover
+    mov rdi, [rsp+40]
+    lea rsi, [str_save]
+    call same_text
+    jne err_grover
+    mov rax, [rsp+48]
+    mov [out_path], rax
+
+.numbers:
+    mov rdi, [rsp+24]
+    call read_arg
+    cmp rax, 2
+    jb err_search
+    cmp rax, 10
+    ja err_search
+    mov [search_n], rax
+    lea rsi, [round_table]
+    movzx ecx, byte [rsi+rax]
+    mov [rounds], rcx
+    ; Total qubits: n, plus n-3 helpers when n is more than 3.
+    lea rcx, [rax+rax-3]
+    cmp rcx, rax
+    cmovb rcx, rax                  ; the larger of n and 2n-3
+    mov [num_qubits], rcx
+
+    mov rdi, [rsp+32]
+    call read_arg
+    mov rdx, rax
+    mov rcx, [search_n]
+    shr rdx, cl                     ; anything left means target >= 2^n
+    jnz err_target
+    mov [target], rax
+
+    ; Pass 1, only with --save: write the gates to the file.
+    cmp qword [out_path], 0
+    je .run
+    call open_output
+    xor r14d, r14d
+    call save_header
+    call grover_circuit
+    call flush
+    call close_output
+    mov qword [out_path], 0
+.run:
+    ; Pass 2: the same gates again, now applied to the state.
+    call open_output                ; no path: the screen
+    call alloc_state
+    mov r14d, 1
+    xor r15d, r15d
+    call plan_picture
+    SAY "Looking for "
+    SAY_NUMBER [target]
+    SAY " among "
+    mov ecx, [search_n]
+    mov eax, 1
+    shl eax, cl
+    call put_uint
+    SAY " numbers, using only H, T and CNOT", NEWLINE, NEWLINE
+    call grover_circuit             ; draws a frame after every round
+    call measure
+    call put_summary
+    call flush
+
+    mov eax, SYS_EXIT
+    xor edi, edi
+    syscall
+
+; same_text: compare the texts at rdi and rsi. `je` jumps if they are equal.
+same_text:
+    mov al, [rdi]
+    cmp al, [rsi]
+    jne .done
+    inc rdi
+    inc rsi
+    test al, al                     ; both ended: this also sets "equal"
+    jnz same_text
+.done:
+    ret
+
+; read_arg: turn the argument at rdi into a number in rax.
+; Anything but plain digits gives 2^64 - 1, which every range check rejects.
+; Huge numbers are held at 1000000, as in read_number.
+read_arg:
+    xor eax, eax
+.digit:
+    movzx edx, byte [rdi]
+    sub edx, '0'
+    cmp edx, 9                      ; also fails on the end of an empty text
+    ja .bad
+    imul rax, rax, 10
+    add rax, rdx
+    cmp rax, 1000000
+    jbe .small
+    mov eax, 1000000
+.small:
+    inc rdi
+    cmp byte [rdi], 0
+    jne .digit
+    ret
+.bad:
+    mov rax, -1
+    ret
+
+; ============================================================================
+; GROVER'S SEARCH: THE BUILDING BLOCKS
+; ============================================================================
+; Everything below ends in do_h, do_t or do_cx. While r14 = 1 they apply the
+; gate, while r14 = 0 they write it to the saved file as a line of text. The
+; same code makes both, so the saved circuit is the one that runs.
+
+; do_h, do_t: one gate on qubit rdi.   do_cx: control rdi, target rsi.
+do_h:
+    inc r15
+    test r14, r14
+    jnz gate_h
+    mov al, 'h'
+    jmp save_gate
+do_t:
+    inc r15
+    test r14, r14
+    jnz gate_t
+    mov al, 't'
+save_gate:                          ; "h 3": letter in al, qubit in rdi
+    push rdi
+    call put_char
+    pop rdi
+    call save_qubit
+    mov al, NEWLINE
+    jmp put_char
+do_cx:
+    inc r15
+    test r14, r14
+    jnz gate_cx
+    push rsi
+    push rdi
+    mov al, 'c'
+    call put_char
+    mov al, 'x'
+    call put_char
+    pop rdi
+    call save_qubit
+    pop rdi
+    call save_qubit
+    mov al, NEWLINE
+    jmp put_char
+save_qubit:                         ; " 3": a space and the number in rdi
+    push rdi
+    mov al, ' '
+    call put_char
+    pop rax
+    jmp put_uint
+
+; save_header: the first line of the saved file, such as "qubits 7".
+save_header:
+    lea rsi, [str_qubits]
+    call put_str
+    mov rax, [num_qubits]
+    call put_uint
+    mov al, NEWLINE
+    jmp put_char
+
+; T eight times does nothing, so T seven times undoes one T.
+do_tdg:                             ; T-dagger on qubit rdi
+    mov ecx, 7
+    jmp do_t_times
+do_z:                               ; Z on qubit rdi
+    mov ecx, 4
+do_t_times:                         ; T on qubit rdi, ecx times
+    push rbx
+    push rbp
+    mov rbx, rdi
+    mov ebp, ecx
+.next:
+    mov rdi, rbx
+    call do_t
+    dec ebp
+    jnz .next
+    pop rbp
+    pop rbx
+    ret
+
+; do_x: X = H, Z, H on qubit rdi. It swaps 0 and 1.
+do_x:
+    push rdi
+    call do_h
+    mov rdi, [rsp]                  ; the saved qubit, still on the stack
+    call do_z
+    pop rdi
+    jmp do_h
+
+; do_toffoli: flip qubit c (rdx) where qubits a (rdi) and b (rsi) are both 1.
+; ON applies a one-qubit block to one of the three; CX_ is a CNOT of two.
+%macro ON 2
+    mov rdi, [tof_%2]
+    call %1
+%endmacro
+%macro CX_ 2
+    mov rdi, [tof_%1]
+    mov rsi, [tof_%2]
+    call do_cx
+%endmacro
+do_toffoli:
+    mov [tof_a], rdi
+    mov [tof_b], rsi
+    mov [tof_c], rdx
+    ON  do_h, c
+    CX_ b, c
+    ON  do_tdg, c
+    CX_ a, c
+    ON  do_t, c
+    CX_ b, c
+    ON  do_tdg, c
+    CX_ a, c
+    ON  do_t, b
+    ON  do_t, c
+    ON  do_h, c
+    CX_ a, b
+    ON  do_t, a
+    ON  do_tdg, b
+    CX_ a, b
+    ret
+
+; do_mcz: flip the sign of the state where all n search qubits are 1.
+; This is H on qubit n-1, a multi-controlled X onto it, then H again.
+;
+; For n >= 4 the multi-controlled X is a ladder. Rung k puts into helper n+k
+; whether qubits 0 to k+1 are all 1. The last rung would be qubit n-1 itself,
+; so the ladder has n-3 helpers:
+;   rung 0:   Toffoli(0, 1 -> n)
+;   rung k:   Toffoli(k+1, n+k-1 -> n+k)
+;   top:      Toffoli(n-2, 2n-4 -> n-1)
+; Then the rungs again in reverse order, which returns the helpers to 0.
+;   rbx = k,  rbp = n
+do_mcz:
+    push rbx
+    push rbp
+    mov rbp, [search_n]
+    lea rdi, [rbp-1]
+    call do_h
+
+    cmp rbp, 3
+    ja .ladder
+    mov esi, 1                      ; the second control for n = 3,
+    je .three
+    xor edi, edi                    ; and the target for n = 2
+    call do_cx
+    jmp .last
+.three:
+    xor edi, edi
+    mov edx, 2
+    call do_toffoli
+    jmp .last
+
+.ladder:
+    xor ebx, ebx
+.up:
+    call .rung
+    inc rbx
+    lea rax, [rbp-3]
+    cmp rbx, rax
+    jb .up
+    lea rdi, [rbp-2]
+    lea rsi, [rbp+rbp-4]
+    lea rdx, [rbp-1]
+    call do_toffoli
+.down:
+    dec rbx
+    call .rung
+    test rbx, rbx
+    jnz .down
+
+.last:
+    lea rdi, [rbp-1]
+    pop rbp
+    pop rbx
+    jmp do_h
+
+.rung:                              ; rung number rbx
+    lea rdi, [rbx+1]
+    lea rsi, [rbp+rbx-1]
+    lea rdx, [rbp+rbx]
+    test rbx, rbx
+    jnz do_toffoli
+    xor edi, edi                    ; rung 0 has qubits 0 and 1 as controls
+    mov esi, 1
+    jmp do_toffoli
+
+; ============================================================================
+; GROVER'S SEARCH: THE ALGORITHM
+; ============================================================================
+
+; grover_circuit: every gate of the search, in order.
+grover_circuit:
+    lea rsi, [do_h]
+    call on_all                     ; now all 2^n numbers are equally likely
+    mov qword [round], 0
+    call show_round
+.next:
+    call do_round
+    inc qword [round]
+    call show_round
+    mov rax, [round]
+    cmp rax, [rounds]
+    jb .next
+    ret
+
+; do_round: one round of the search.
+do_round:
+    ; Mark the target: only its amplitude changes sign. MCZ marks the state
+    ; 11...1, so first turn the target into that state, and afterwards back.
+    call flip_zeros
+    call do_mcz
+    call flip_zeros
+    ; Amplify it: this makes the marked amplitude grow and the others shrink.
+    lea rsi, [do_h]
+    call on_all
+    lea rsi, [do_x]
+    call on_all
+    call do_mcz
+    lea rsi, [do_x]
+    call on_all
+    lea rsi, [do_h]
+    jmp on_all
+
+; flip_zeros: X on each search qubit where the target's bit is 0.
+;   rbx = qubit
+flip_zeros:
+    push rbx
+    xor ebx, ebx
+.next:
+    mov rax, [target]
+    bt rax, rbx                     ; carry flag = bit rbx of the target
+    jc .skip
+    mov rdi, rbx
+    call do_x
+.skip:
+    inc rbx
+    cmp rbx, [search_n]
+    jb .next
+    pop rbx
+    ret
+
+; on_all: run the function at rsi on every search qubit.
+;   rbx = qubit,  rbp = the function
+on_all:
+    push rbx
+    push rbp
+    xor ebx, ebx
+    mov rbp, rsi
+.next:
+    mov rdi, rbx
+    call rbp
+    inc rbx
+    cmp rbx, [search_n]
+    jb .next
+    pop rbp
+    pop rbx
+    ret
+
+; ============================================================================
+; GROVER'S SEARCH: THE PICTURE AND THE MEASUREMENT
+; ============================================================================
+
+; plan_picture: choose the rows to show, and look at where the output goes.
+plan_picture:
+    mov rcx, [search_n]
+    mov r8d, 1
+    shl r8, cl                      ; r8 = 2^n
+    cmp rcx, 5
+    ja .part
+    mov qword [first_row], 0        ; n <= 5: every number
+    mov [row_count], r8
+    mov qword [label_size], 2
+    lea rax, [r8+2]                 ; "Round" line, empty line, rows
+    jmp .screen
+.part:
+    ; The target and seven neighbours: start 3 before the target, but not
+    ; before 0 and not after 2^n - 8.
+    mov rax, [target]
+    sub rax, 3
+    xor edx, edx
+    test rax, rax
+    cmovs rax, rdx
+    sub r8, 8
+    cmp rax, r8
+    cmova rax, r8
+    mov [first_row], rax
+    mov qword [row_count], 8
+    mov qword [label_size], 6       ; as wide as the word "others"
+    mov eax, 8 + 3                  ; the line for the others is one more
+.screen:
+    mov [frame_size], rax
+
+    ; Asking for the window size fails when the output is not a terminal.
+    mov eax, SYS_IOCTL
+    mov edi, 1
+    mov esi, 0x5413                 ; TIOCGWINSZ
+    lea rdx, [window]
+    syscall
+    test rax, rax
+    js .done
+    mov qword [is_screen], 1
+    ; Draw in place only if a frame fits, because the cursor cannot go back
+    ; to lines that have scrolled away. Size 0 means "unknown": assume it fits.
+    movzx eax, word [window]
+    test eax, eax
+    jz .fits
+    cmp rax, [frame_size]
+    jbe .done
+    movzx eax, word [window+2]
+    cmp eax, ROW_WIDTH
+    jb .done
+.fits:
+    mov qword [redraw], 1
+.done:
+    ret
+
+; show_round: draw the picture for the current state. Does nothing while the
+; circuit is being saved (r14 = 0).
+;   rbx = the number in this row,  rbp = end of the rows
+show_round:
+    test r14, r14
+    jnz .show
+    ret
+.show:
+    push rbx
+    push rbp
+    call find_chances
+
+    cmp qword [round], 0
+    je .draw                        ; nothing on the screen yet
+    cmp qword [is_screen], 0
+    je .below
+    mov eax, SYS_SLEEP              ; leave the last frame up for a moment
+    lea rdi, [half_second]
+    xor esi, esi
+    syscall
+    cmp qword [redraw], 0
+    je .below
+    SAY ESCAPE, "["                 ; ESC [ 34 A moves the cursor up 34 lines
+    SAY_NUMBER [frame_size]
+    mov al, 'A'
+    call put_char
+    jmp .draw
+.below:
+    mov al, NEWLINE
+    call put_char
+
+.draw:
+    SAY "Round "
+    SAY_NUMBER [round]
+    SAY " of "
+    SAY_NUMBER [rounds]
+    SAY NEWLINE, NEWLINE
+
+    mov rbx, [first_row]
+    mov rbp, rbx
+    add rbp, [row_count]
+.row:
+    mov eax, ' '
+    mov ecx, '>'
+    cmp rbx, [target]
+    cmove eax, ecx                  ; the target's row starts with >
+    call put_char
+    mov al, ' '
+    call put_char
+    mov rax, rbx
+    xor r9d, r9d
+    mov r10, [label_size]
+    call put_number
+    lea rcx, [chance]
+    movsd xmm0, [rcx+rbx*8]
+    call put_bar
+    inc rbx
+    cmp rbx, rbp
+    jb .row
+
+    cmp qword [search_n], 5
+    jbe .done
+    ; One line for all the others: the total minus the rows above.
+    SAY "  others"
+    movsd xmm0, [total]
+    lea rcx, [chance]
+    mov rbx, [first_row]
+.subtract:
+    subsd xmm0, [rcx+rbx*8]
+    inc rbx
+    cmp rbx, rbp
+    jb .subtract
+    call put_bar
+.done:
+    call flush                      ; make this frame visible now
+    pop rbp
+    pop rbx
+    ret
+
+; find_chances: the chance of a state is |a|^2 = x^2 + y^2. The helpers are
+; the bits above bit n-1, so index AND (2^n - 1) is the search number; the
+; chances of states with the same number are added up. All in float64.
+;   r8 = 2^n - 1,  r9 = chance,  r10 = index,  r11 = search number
+;   xmm2 = total
+find_chances:
+    mov ecx, [search_n]
+    mov r8d, 1
+    shl r8, cl
+    dec r8
+    lea r9, [chance]
+    mov r10, r8
+.clear:
+    mov qword [r9+r10*8], 0
+    dec r10
+    jns .clear
+    xorpd xmm2, xmm2
+    xor r10d, r10d
+.next:
+    cvtps2pd xmm0, [r12+r10*8]      ; (x, y) as two float64
+    mulpd xmm0, xmm0
+    movapd xmm1, xmm0
+    unpckhpd xmm1, xmm1
+    addsd xmm0, xmm1                ; x^2 + y^2
+    addsd xmm2, xmm0
+    mov r11, r10
+    and r11, r8
+    addsd xmm0, [r9+r11*8]
+    movsd [r9+r11*8], xmm0
+    inc r10
+    cmp r10, r13
+    jb .next
+    movsd [total], xmm2
+    ret
+
+; put_bar: finish a row: " |#####     |  60.2%". The chance is in xmm0.
+;   rbx = characters left in the bar,  rbp = how many of them are still #
+put_bar:
+    push rbx
+    push rbp
+    movsd xmm1, xmm0
+    mulsd xmm1, [bar_scale]
+    cvtsd2si rbp, xmm1              ; rounds to the nearest whole number
+    mulsd xmm0, [per_mille]
+    cvtsd2si rax, xmm0
+    push rax
+    SAY " |"
+    mov ebx, BAR_WIDTH
+.next:
+    mov eax, ' '
+    mov ecx, '#'
+    dec rbp
+    cmovns eax, ecx                 ; # while the count is not used up
+    call put_char
+    dec ebx
+    jnz .next
+    mov al, '|'
+    call put_char
+    pop rax
+    mov r9d, 1                      ; one decimal
+    mov r10d, 6
+    call put_number
+    SAY "%", NEWLINE
+    pop rbp
+    pop rbx
+    ret
+
+; measure: draw one number at random, each with its own chance.
+; Pick a random point on a line as long as all the chances laid end to end,
+; then walk along them until the point is passed.
+;   xmm0 = distance still to walk,  xmm1 = this chance,  xmm2 = 0
+;   rcx = number,  rdx = the last number with a chance above 0,  r8 = 2^n
+measure:
+    mov eax, SYS_RANDOM
+    lea rdi, [random]
+    mov esi, 8
+    xor edx, edx
+    syscall
+    cmp rax, -EINTR
+    je measure
+    cmp rax, 8
+    jne err_random
+    mov rax, [random]
+    shr rax, 11                     ; 53 random bits, all a float64 can hold
+    cvtsi2sd xmm0, rax
+    mulsd xmm0, [two_to_m53]        ; now evenly spread from 0 up to 1
+    mulsd xmm0, [total]             ; the total is 1 but for rounding errors
+    mov ecx, [search_n]
+    mov r8d, 1
+    shl r8, cl
+    lea r9, [chance]
+    xorpd xmm2, xmm2
+    xor ecx, ecx
+    xor edx, edx
+.next:
+    movsd xmm1, [r9+rcx*8]
+    comisd xmm1, xmm2
+    jbe .skip                       ; a chance of 0 can never be drawn
+    mov rdx, rcx
+    subsd xmm0, xmm1
+    comisd xmm0, xmm2
+    jb .found
+.skip:
+    inc rcx
+    cmp rcx, r8
+    jb .next
+.found:
+    mov [measured], rdx
+    ret
+
+; put_summary: what came out, and what it took.
+put_summary:
+    SAY NEWLINE, "Measured: "
+    SAY_NUMBER [measured]
+    mov rax, [measured]
+    cmp rax, [target]
+    jne .missed
+    SAY " (the number we were looking for)"
+    jmp .numbers
+.missed:
+    SAY " (not the number we were looking for: bad luck, so run it again)"
+.numbers:
+    SAY NEWLINE, "Final chance of "
+    SAY_NUMBER [target]
+    SAY ": "
+    mov rcx, [target]
+    lea rdx, [chance]
+    movsd xmm0, [rdx+rcx*8]
+    mulsd xmm0, [millionth]
+    cvtsd2si rax, xmm0
+    mov r9d, 4                      ; millionths with four decimals: percent
+    xor r10d, r10d
+    call put_number
+    SAY "%", NEWLINE, "Rounds: "
+    SAY_NUMBER [rounds]
+    SAY NEWLINE, "Tries an ordinary search needs on average: "
+    mov ecx, [search_n]
+    dec ecx
+    mov eax, 1
+    shl eax, cl                     ; (2^n + 1) / 2 is 2^(n-1) and a half
+    call put_uint
+    SAY ".5", NEWLINE, "Gates: "
+    SAY_NUMBER r15
+    SAY " (only H, T and CNOT)", NEWLINE, "Qubits: "
+    SAY_NUMBER [num_qubits]
+    SAY " (search: "
+    SAY_NUMBER [search_n]
+    SAY ", helpers: "
+    mov rax, [num_qubits]
+    sub rax, [search_n]
+    call put_uint
+    SAY ")", NEWLINE, "Rounds are not time: simulating them takes more work than an ordinary search.", NEWLINE
+    ret
+
+; ============================================================================
+; OUTPUT
+; ============================================================================
+
+; open_output: open the output file, or choose the screen if there is none.
+open_output:
+    mov qword [out_fd], 1           ; standard output
+    mov rdi, [out_path]
+    test rdi, rdi
+    jz .done
+    mov eax, SYS_OPEN
+    mov esi, 0x241                  ; O_WRONLY | O_CREAT | O_TRUNC
+    mov edx, 0o644                  ; owner can write, everyone can read
+    syscall
+    test rax, rax
+    js err_create
+    mov [out_fd], rax
+.done:
+    ret
+
+; write_output: the raw array to a file, or text to the screen.
+write_output:
+    cmp qword [out_path], 0
+    je print_state
+    mov rsi, r12
+    lea rdx, [r13*8]
+    call write_all
+    ; fall through: close the file
+
+; close_output: close the output file.
+close_output:
+    mov eax, SYS_CLOSE              ; some disks report errors only here
+    mov rdi, [out_fd]
+    syscall
+    test rax, rax
+    js err_write
+    ret
+
+; write_all: write rdx bytes from address rsi to out_fd. One write may accept
+; only part of the data (at most about 2 GiB), so repeat until all is gone.
+write_all:
+    test rdx, rdx
+    jz .done
+    mov eax, SYS_WRITE
+    mov rdi, [out_fd]
+    syscall
+    cmp rax, -EINTR
+    je write_all
+    test rax, rax
+    jle err_write
+    add rsi, rax                    ; step past what was written
+    sub rdx, rax
+    jmp write_all
+.done:
+    ret
+
+; print_state: one line per non-zero amplitude, such as
+;   |10> +0.7071067691 +0.0000000000i
+;   rbx = index i, rbp = bit number while printing the index
+print_state:
+    xor ebx, ebx
+.next:
+    mov rax, [r12+rbx*8]            ; both floats at once
+    mov rcx, 0x7fffffff7fffffff     ; everything except the two sign bits
+    test rax, rcx
+    jz .skip                        ; +0 or -0 in both parts
+
+    mov al, '|'
+    call put_char
+    mov rbp, [num_qubits]           ; highest qubit first
+.bit:
+    dec rbp
+    xor eax, eax
+    bt rbx, rbp                     ; carry flag = bit rbp of the index
+    adc eax, '0'                    ; '0' + carry
+    call put_char
+    test rbp, rbp
+    jnz .bit
+    mov al, '>'
+    call put_char
+
+    movss xmm0, [r12+rbx*8]         ; real part
+    call put_float
+    movss xmm0, [r12+rbx*8+4]       ; imaginary part
+    call put_float
+    mov al, 'i'
+    call put_char
+    mov al, NEWLINE
+    call put_char
+.skip:
+    inc rbx
+    cmp rbx, r13
+    jb .next
+    ; fall through: write what is left in the buffer
+
+; flush: write out the waiting text and empty the buffer.
+flush:
+    lea rsi, [outbuf]
+    mov rdx, [out_len]
+    mov qword [out_len], 0
+    jmp write_all
+
+; put_char: add the character in al to the buffer.
+put_char:
+    lea rdi, [outbuf]
+    mov rcx, [out_len]
+    mov [rdi+rcx], al
+    inc rcx
+    mov [out_len], rcx
+    cmp rcx, OUTBUF_SIZE
+    je flush
+    ret
+
+; put_str: add the text at rsi, which ends with a 0 byte.
+;   r8 = reading position
+put_str:
+    mov r8, rsi
+.next:
+    mov al, [r8]
+    test al, al
+    jz .done
+    inc r8
+    call put_char                   ; put_char and flush never touch r8
+    jmp .next
+.done:
+    ret
+
+; put_float: add a space and the float in xmm0 with a sign and ten decimals.
+; An amplitude is never larger than about 1, so x * 10^10 fits easily in an
+; integer, and the digits of that integer are the digits we want.
+;   rax = digits still to do, rcx = position in the text, r8 = 10
+; Text layout: [0] space, [1] sign, [2] digit, [3] point, [4..13] decimals
+put_float:
+    cvtss2sd xmm0, xmm0             ; to float64, for an accurate product
+    mulsd xmm0, [ten_to_10]
+    cvtsd2si rax, xmm0              ; round to the nearest integer
+    lea rsi, [numbuf]
+    mov word [rsi], ' +'
+    test rax, rax
+    jns .positive
+    mov byte [rsi+1], '-'
+    neg rax
+.positive:
+    mov byte [rsi+3], '.'
+    mov byte [rsi+14], 0
+    mov r8d, 10
+    mov ecx, 13
+.decimal:                           ; last digit first
+    xor edx, edx
+    div r8                          ; rax = rax / 10, rdx = remainder
+    add dl, '0'
+    mov [rsi+rcx], dl
+    dec ecx
+    cmp ecx, 3
+    ja .decimal
+    add al, '0'                     ; what remains is the digit before the point
+    mov [rsi+2], al
+    jmp put_str
+
+; put_uint:   add the whole number in rax.
+; put_number: the same, with the last r9 digits after a decimal point, and
+;             spaces in front until it is at least r10 characters wide.
+;   rsi = position in the text, moving left; r8 = 10
+put_uint:
+    xor r9d, r9d
+    xor r10d, r10d
+put_number:
+    lea rsi, [numbuf+31]
+    mov byte [rsi], 0
+    mov r8d, 10
+.digit:
+    xor edx, edx
+    div r8
+    add dl, '0'
+    dec rsi
+    mov [rsi], dl
+    dec r10
+    dec r9
+    jg .digit                       ; decimals are written even when 0
+    jl .whole
+    dec rsi                         ; that was the last decimal
+    mov byte [rsi], '.'
+    dec r10
+    jmp .digit                      ; at least one digit before the point
+.whole:
+    test rax, rax
+    jnz .digit
+.pad:
+    test r10, r10
+    jle put_str
+    dec rsi
+    mov byte [rsi], ' '
+    dec r10
+    jmp .pad
+
+; ============================================================================
+; ERRORS
+; ============================================================================
+
+; die:      print "qsim: <message>" to stderr and exit with code 1.
+; die_line: the same, with the line number in front of the message.
+;   rsi = message
+die_line:
+    mov r14d, 2                     ; r14 is free now: 2 = show the line number
+    jmp die.start
+die:
+    xor r14d, r14d
+.start:
+    mov rbx, rsi
+    mov qword [out_len], 0          ; drop any unfinished output
+    lea rsi, [str_name]
+    call put_str
+    test r14d, r14d
+    jz .message
+    lea rsi, [str_line]
+    call put_str
+    mov rax, r15
+    call put_uint
+    lea rsi, [str_colon]
+    call put_str
+.message:
+    mov rsi, rbx
+    call put_str
+    mov al, NEWLINE
+    call put_char
+    ; Write directly, not with write_all: if stderr itself is broken,
+    ; write_all would call die again, for ever.
+    mov eax, SYS_WRITE
+    mov edi, 2
+    lea rsi, [outbuf]
+    mov rdx, [out_len]
+    syscall
+    mov eax, SYS_EXIT
+    mov edi, 1
+    syscall
+
+FILE_ERROR err_usage,     "usage: qsim circuit.txt [out.bin]"
+FILE_ERROR err_open,      "cannot open the circuit file"
+FILE_ERROR err_read,      "cannot read the circuit file"
+FILE_ERROR err_too_large, "the circuit file is larger than 16 MiB"
+FILE_ERROR err_no_qubits, "the circuit file has no 'qubits' line"
+FILE_ERROR err_memory,    "not enough memory for the state"
+FILE_ERROR err_create,    "cannot create the output file"
+FILE_ERROR err_write,     "cannot write the output"
+FILE_ERROR err_grover,    "usage: qsim --grover n target [--save file]"
+FILE_ERROR err_search,    "the number of search qubits must be a whole number from 2 to 10"
+FILE_ERROR err_target,    "the target must be a whole number from 0 to 2^n - 1"
+FILE_ERROR err_random,    "cannot get random bytes from the kernel"
+LINE_ERROR err_gate,      "unknown gate (expected h, t, cx or qubits)"
+LINE_ERROR err_twice,     "'qubits' may appear only once"
+LINE_ERROR err_order,     "the 'qubits' line must come before any gate"
+LINE_ERROR err_count,     "the qubit count must be from 1 to 28"
+LINE_ERROR err_number,    "expected a whole number"
+LINE_ERROR err_range,     "qubit out of range"
+LINE_ERROR err_same,      "control and target are the same qubit"
+LINE_ERROR err_extra,     "unexpected text at the end of the line"
+
+; Tell the linker that the stack does not need to be executable.
+section .note.GNU-stack noalloc noexec nowrite progbits

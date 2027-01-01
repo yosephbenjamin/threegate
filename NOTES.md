@@ -92,3 +92,55 @@
 - **Piece 6 done**: README and `RESULTS-2.md`. The stage 1 commands gave identical results to the old
   binary on 608 circuits and bad inputs.
 - **Stage 2 is complete.** Stage 3 is not started.
+
+# Stage 3: speed, and an honest comparison with Aer
+
+## Plan
+
+1. Tag `stage-2`, add `--bench`, keep a copy of the old version, record the times, find the slow part. Commit.
+2. Merge runs of T. Test, time, commit.
+3. AVX2. Test, time, commit.
+4. Threads. Test, time, commit.
+5. `make bench` and the chart. Commit.
+6. README, RESULTS-3.md, final runs. Commit, then stop. The project is finished.
+
+## Starting times
+
+Stage 2 code with `--bench`, in ms. The circuits are the three benchmark workloads.
+
+| | Grover, 17 qubits | random, 24 qubits | large, 26 qubits |
+|---|---|---|---|
+| stage 2 | 9870 | 1905 | 7080 |
+
+## Where the time goes: denormal numbers
+
+One amplitude update takes 2.55 ns in the n = 10 search (9870 ms, 29,560 gates, 2^17 amplitudes) and
+0.74 ns in the 28-qubit run (H on every qubit, 5566 ms). So it is 3.4 times slower. The reason is shown
+by three measurements:
+
+- **The gates themselves are fast at 17 qubits.** With only normal numbers in the state, H costs 0.26 to
+  0.40 ns per amplitude, T 0.34 to 0.65 and CNOT 0.26 to 0.62, whichever qubit they act on. So short
+  inner loops on low qubits are not the reason.
+- **The search slows down as it runs.** The first 2,000 gates take 58 ms and the last 9,560 take 4,170.
+  Over the same time the state fills up with denormals, which are floats too small for the normal format
+  (below 1.2e-38). After 2,000 gates there are none, after 5,000 they are 1.4% of all floats, and at the
+  end 16%. They are rounding leftovers in states where a helper is 1, which should be exactly 0.
+  The processor handles each calculation with a denormal in slow microcode.
+- **Without denormals the slowness is gone.** In `gdb`, with the two bits in MXCSR set that make the
+  processor treat denormals as 0 (FTZ and DAZ), the same old binary takes 874 ms instead of 9870.
+
+So about nine tenths of the time goes to numbers that should be zero.
+
+## Ideas that are not in stage 3
+
+- **Set FTZ and DAZ at the start.** Two instructions, and by the measurement above the largest single gain
+  for the search. It is not one of the steps in the brief, so it is left out.
+
+## Decisions where the brief left room
+
+- **What `--bench` times**: the second pass over the circuit. That is the gates, plus reading the gate
+  names from the text already in memory (under 1 ms for 29,560 gates). The kernel hands out memory when it is
+  first touched, so that cost falls inside the time too. Aer's own time also includes setting up its state.
+- **`bench/old/qsim.asm`** is the stage 2 source plus `--bench`, and is committed so that `make bench` works
+  from a fresh clone. The binary is not.
+- `--bench` cannot be combined with an output file or with `--grover`.
