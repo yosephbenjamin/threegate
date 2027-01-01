@@ -29,3 +29,4 @@
 - **Piece 1 done**: reading and checking the file, allocating the state, file and screen output.
   Checked by hand with good and bad files. Gates print "not built yet".
 - **Piece 2 done**: H. Passes H-twice and 60 random H-only circuits against the reference and Qiskit.
+- **Piece 3 done**: T. Passes the single-gate tests for H and T, T eight times, and the qubit order test.

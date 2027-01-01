@@ -84,6 +84,7 @@ text:       resb MAX_TEXT + 1       ; the circuit file, plus one newline
 section .rodata                     ; constants
 align 16
 inv_sqrt2:  dd 0.70710678118654752, 0.70710678118654752, 0.0, 0.0
+flip_first: dd 0x80000000, 0, 0, 0  ; only the sign bit of the first float
 ten_to_10:  dq 1.0e10
 str_name:   db "qsim: ", 0
 str_line:   db "line ", 0
@@ -396,7 +397,39 @@ gate_h:
     jb .block
     ret
 
+; gate_t: T on qubit q (rdi).
+; Every amplitude whose bit q is 1 is multiplied by (1 + i)/sqrt(2):
+;   (x + iy)(1 + i)/sqrt(2) = ((x - y) + i(x + y)) / sqrt(2)
+; The blocks are the same as in gate_h; here only the second half changes.
+;   r8  = 2^q
+;   r10 = index of the amplitude,  r11 = end of the block
+;   xmm0 = (x, y),  xmm1 = (-y, x)
+;   xmm3 = 1/sqrt(2),  xmm4 = mask that flips the sign of the first float
 gate_t:
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    movaps xmm3, [inv_sqrt2]
+    movaps xmm4, [flip_first]
+    mov r10, r8                     ; second half of the first block
+.block:
+    lea r11, [r10+r8]
+.next:
+    movsd xmm0, [r12+r10*8]         ; (x, y)
+    movaps xmm1, xmm0
+    shufps xmm1, xmm1, 0xE1         ; swap the low two floats: (y, x)
+    xorps xmm1, xmm4                ; (-y, x)
+    addps xmm0, xmm1                ; (x - y, y + x)
+    mulps xmm0, xmm3
+    movsd [r12+r10*8], xmm0
+    inc r10
+    cmp r10, r11
+    jb .next
+    add r10, r8                     ; skip the first half of the next block
+    cmp r10, r13
+    jb .block
+    ret
+
 gate_cx:
     jmp err_todo
 FILE_ERROR err_todo, "this gate is not built yet"
