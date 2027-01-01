@@ -133,6 +133,16 @@ class BuildingBlocks(unittest.TestCase):
                 3, f"mov edi, {a}\n mov esi, {b}\n mov edx, {c}\n call do_toffoli",
                 lambda circuit: circuit.ccx(a, b, c))
 
+    def test_mcz(self):
+        for n in range(2, 8):
+            with self.subTest(n=n):
+                # H, multi-controlled X, H: Qiskit's own version, no helpers.
+                def ideal(circuit):
+                    circuit.h(n - 1)
+                    circuit.mcx(list(range(n - 1)), n - 1)
+                    circuit.h(n - 1)
+                self.check_block(n, "call do_mcz", ideal)
+
 
 if __name__ == "__main__":
     arguments = sys.argv[1:] or ["BuildingBlocks"]

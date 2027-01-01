@@ -703,6 +703,71 @@ do_toffoli:
     CX_ a, b
     ret
 
+; do_mcz: flip the sign of the state where all n search qubits are 1.
+; This is H on qubit n-1, a multi-controlled X onto it, then H again.
+;
+; For n >= 4 the multi-controlled X is a ladder. Rung k puts into helper n+k
+; whether qubits 0 to k+1 are all 1. The last rung would be qubit n-1 itself,
+; so the ladder has n-3 helpers:
+;   rung 0:   Toffoli(0, 1 -> n)
+;   rung k:   Toffoli(k+1, n+k-1 -> n+k)
+;   top:      Toffoli(n-2, 2n-4 -> n-1)
+; Then the rungs again in reverse order, which returns the helpers to 0.
+;   rbx = k,  rbp = n
+do_mcz:
+    push rbx
+    push rbp
+    mov rbp, [search_n]
+    lea rdi, [rbp-1]
+    call do_h
+
+    cmp rbp, 3
+    ja .ladder
+    mov esi, 1                      ; the second control for n = 3,
+    je .three
+    xor edi, edi                    ; and the target for n = 2
+    call do_cx
+    jmp .last
+.three:
+    xor edi, edi
+    mov edx, 2
+    call do_toffoli
+    jmp .last
+
+.ladder:
+    xor ebx, ebx
+.up:
+    call .rung
+    inc rbx
+    lea rax, [rbp-3]
+    cmp rbx, rax
+    jb .up
+    lea rdi, [rbp-2]
+    lea rsi, [rbp+rbp-4]
+    lea rdx, [rbp-1]
+    call do_toffoli
+.down:
+    dec rbx
+    call .rung
+    test rbx, rbx
+    jnz .down
+
+.last:
+    lea rdi, [rbp-1]
+    pop rbp
+    pop rbx
+    jmp do_h
+
+.rung:                              ; rung number rbx
+    lea rdi, [rbx+1]
+    lea rsi, [rbp+rbx-1]
+    lea rdx, [rbp+rbx]
+    test rbx, rbx
+    jnz do_toffoli
+    xor edi, edi                    ; rung 0 has qubits 0 and 1 as controls
+    mov esi, 1
+    jmp do_toffoli
+
 ; ============================================================================
 ; GROVER'S SEARCH: THE ALGORITHM
 ; ============================================================================

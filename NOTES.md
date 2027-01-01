@@ -69,3 +69,4 @@
 ## Log
 
 - **Piece 1 done**: arguments, `--save`, X and Toffoli. X and Toffoli match Qiskit as matrices.
+- **Piece 2 done**: MCZ. Matches Qiskit as a matrix for n = 2 to 7, with the helpers back at 0.
