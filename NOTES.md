@@ -33,3 +33,7 @@
 - **Piece 4 done**: CNOT. All correctness and bad-input tests pass.
 - **Test bug fixed**: the broken-copy tests could not make their copies, because the text they replace
   (`gate_cx:`) also appears in a comment. They now look for the label on a line of its own.
+- **Piece 5 done**: the printed-output test now also covers a state larger than the 64 KiB output buffer.
+- **Piece 6 done**: the 28-qubit run passes. Its tolerance is 1e-9, stricter than the brief's 1e-5,
+  because 1e-5 is large next to an amplitude of 6.1e-5.
+- **Stage 1 is complete.** Real output is in `RESULTS.md`. Stage 2 is not started.

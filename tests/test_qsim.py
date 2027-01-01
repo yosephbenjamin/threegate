@@ -184,7 +184,9 @@ class KnownAnswers(StateTest):
     def test_printed_output(self):
         """The printed amplitudes are exactly the non-zero ones in the file."""
         gates = preparation(5) + [("cx", 0, 3), ("h", 2), ("cx", 4, 1)]
-        for n, gates in [(1, []), (2, [("h", 0), ("cx", 0, 1)]), (5, gates)]:
+        # 12 qubits print about 180 KB, more than qsim's 64 KiB buffer.
+        many = [("h", q) for q in range(12)] + [("t", 3), ("t", 7), ("h", 3)]
+        for n, gates in [(1, []), (2, [("h", 0), ("cx", 0, 1)]), (5, gates), (12, many)]:
             state = qsim_state(n, gates)
             result = run_qsim(WORK / "circuit.txt")
             self.assertEqual((result.returncode, result.stderr), (0, ""))
