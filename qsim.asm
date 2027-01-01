@@ -40,13 +40,19 @@ SYS_WRITE   equ 1
 SYS_OPEN    equ 2
 SYS_CLOSE   equ 3
 SYS_MMAP    equ 9
+SYS_IOCTL   equ 16
+SYS_SLEEP   equ 35                  ; nanosleep
 SYS_EXIT    equ 60
+SYS_RANDOM  equ 318                 ; getrandom
 
 EINTR       equ 4                   ; "interrupted, please try again"
 MAX_QUBITS  equ 28
 MAX_TEXT    equ 16*1024*1024        ; largest circuit file, in bytes
 OUTBUF_SIZE equ 65536
 NEWLINE     equ 10
+ESCAPE      equ 27                  ; starts a command to the terminal
+BAR_WIDTH   equ 42                  ; characters in a full bar
+ROW_WIDTH   equ 2 + 6 + 2 + BAR_WIDTH + 1 + 7   ; the widest line of a frame
 
 ; ---------------------------------------------------------------------------
 ; Error macros. Each makes a label to jump to, which prints a message and
@@ -72,6 +78,21 @@ section .rodata
 section .text
 %endmacro
 
+; SAY "text": add the text to the output. Changes what put_str changes.
+%macro SAY 1+
+section .rodata
+%%text: db %1, 0
+section .text
+    lea rsi, [%%text]
+    call put_str
+%endmacro
+
+; SAY_NUMBER [variable]: add a whole number.
+%macro SAY_NUMBER 1
+    mov rax, %1
+    call put_uint
+%endmacro
+
 ; ---------------------------------------------------------------------------
 section .bss                        ; memory that starts as zero
 in_path:    resq 1                  ; address of the circuit file name
@@ -86,6 +107,17 @@ search_n:   resq 1                  ; --grover: number of search qubits, n
 target:     resq 1                  ; --grover: the number to look for
 rounds:     resq 1                  ; --grover: how many rounds, K
 round:      resq 1                  ; --grover: rounds finished so far
+measured:   resq 1                  ; --grover: the number we measured
+first_row:  resq 1                  ; --grover: first number in the picture
+row_count:  resq 1                  ; --grover: how many numbers it shows
+label_size: resq 1                  ; --grover: characters for a number
+frame_size: resq 1                  ; --grover: lines in one frame
+is_screen:  resq 1                  ; --grover: 1 = a terminal, so pause
+redraw:     resq 1                  ; --grover: 1 = draw over the last frame
+window:     resw 4                  ; terminal size: rows, columns, 2 unused
+random:     resq 1                  ; 8 random bytes from the kernel
+total:      resq 1                  ; float64: sum of all the chances
+chance:     resq 1024               ; float64: the chance of each number
 tof_a:      resq 1                  ; the three qubits of the current Toffoli
 tof_b:      resq 1
 tof_c:      resq 1
@@ -99,6 +131,11 @@ align 16
 inv_sqrt2:  dd 0.70710678118654752, 0.70710678118654752, 0.0, 0.0
 flip_first: dd 0x80000000, 0, 0, 0  ; only the sign bit of the first float
 ten_to_10:  dq 1.0e10
+bar_scale:  dq 42.0                 ; BAR_WIDTH
+per_mille:  dq 1000.0               ; 12.3% is 123 thousandths
+millionth:  dq 1.0e6
+two_to_m53: dq 0x3CA0000000000000   ; 2^-53 as a float64
+half_second: dq 0, 500000000        ; seconds, nanoseconds
 str_name:   db "qsim: ", 0
 str_line:   db "line ", 0
 str_colon:  db ": ", 0
@@ -543,7 +580,19 @@ grover:
     call alloc_state
     mov r14d, 1
     xor r15d, r15d
-    call grover_circuit
+    call plan_picture
+    SAY "Looking for "
+    SAY_NUMBER [target]
+    SAY " among "
+    mov ecx, [search_n]
+    mov eax, 1
+    shl eax, cl
+    call put_uint
+    SAY " numbers, using only H, T and CNOT", NEWLINE, NEWLINE
+    call grover_circuit             ; draws a frame after every round
+    call measure
+    call put_summary
+    call flush
 
     mov eax, SYS_EXIT
     xor edi, edi
@@ -778,9 +827,11 @@ grover_circuit:
     lea rsi, [do_h]
     call on_all                     ; now all 2^n numbers are equally likely
     mov qword [round], 0
+    call show_round
 .next:
     call do_round
     inc qword [round]
+    call show_round
     mov rax, [round]
     cmp rax, [rounds]
     jb .next
@@ -837,6 +888,297 @@ on_all:
     jb .next
     pop rbp
     pop rbx
+    ret
+
+; ============================================================================
+; GROVER'S SEARCH: THE PICTURE AND THE MEASUREMENT
+; ============================================================================
+
+; plan_picture: choose the rows to show, and look at where the output goes.
+plan_picture:
+    mov rcx, [search_n]
+    mov r8d, 1
+    shl r8, cl                      ; r8 = 2^n
+    cmp rcx, 5
+    ja .part
+    mov qword [first_row], 0        ; n <= 5: every number
+    mov [row_count], r8
+    mov qword [label_size], 2
+    lea rax, [r8+2]                 ; "Round" line, empty line, rows
+    jmp .screen
+.part:
+    ; The target and seven neighbours: start 3 before the target, but not
+    ; before 0 and not after 2^n - 8.
+    mov rax, [target]
+    sub rax, 3
+    xor edx, edx
+    test rax, rax
+    cmovs rax, rdx
+    sub r8, 8
+    cmp rax, r8
+    cmova rax, r8
+    mov [first_row], rax
+    mov qword [row_count], 8
+    mov qword [label_size], 6       ; as wide as the word "others"
+    mov eax, 8 + 3                  ; the line for the others is one more
+.screen:
+    mov [frame_size], rax
+
+    ; Asking for the window size fails when the output is not a terminal.
+    mov eax, SYS_IOCTL
+    mov edi, 1
+    mov esi, 0x5413                 ; TIOCGWINSZ
+    lea rdx, [window]
+    syscall
+    test rax, rax
+    js .done
+    mov qword [is_screen], 1
+    ; Draw in place only if a frame fits, because the cursor cannot go back
+    ; to lines that have scrolled away. Size 0 means "unknown": assume it fits.
+    movzx eax, word [window]
+    test eax, eax
+    jz .fits
+    cmp rax, [frame_size]
+    jbe .done
+    movzx eax, word [window+2]
+    cmp eax, ROW_WIDTH
+    jb .done
+.fits:
+    mov qword [redraw], 1
+.done:
+    ret
+
+; show_round: draw the picture for the current state. Does nothing while the
+; circuit is being saved (r14 = 0).
+;   rbx = the number in this row,  rbp = end of the rows
+show_round:
+    test r14, r14
+    jnz .show
+    ret
+.show:
+    push rbx
+    push rbp
+    call find_chances
+
+    cmp qword [round], 0
+    je .draw                        ; nothing on the screen yet
+    cmp qword [is_screen], 0
+    je .below
+    mov eax, SYS_SLEEP              ; leave the last frame up for a moment
+    lea rdi, [half_second]
+    xor esi, esi
+    syscall
+    cmp qword [redraw], 0
+    je .below
+    SAY ESCAPE, "["                 ; ESC [ 34 A moves the cursor up 34 lines
+    SAY_NUMBER [frame_size]
+    mov al, 'A'
+    call put_char
+    jmp .draw
+.below:
+    mov al, NEWLINE
+    call put_char
+
+.draw:
+    SAY "Round "
+    SAY_NUMBER [round]
+    SAY " of "
+    SAY_NUMBER [rounds]
+    SAY NEWLINE, NEWLINE
+
+    mov rbx, [first_row]
+    mov rbp, rbx
+    add rbp, [row_count]
+.row:
+    mov eax, ' '
+    mov ecx, '>'
+    cmp rbx, [target]
+    cmove eax, ecx                  ; the target's row starts with >
+    call put_char
+    mov al, ' '
+    call put_char
+    mov rax, rbx
+    xor r9d, r9d
+    mov r10, [label_size]
+    call put_number
+    lea rcx, [chance]
+    movsd xmm0, [rcx+rbx*8]
+    call put_bar
+    inc rbx
+    cmp rbx, rbp
+    jb .row
+
+    cmp qword [search_n], 5
+    jbe .done
+    ; One line for all the others: the total minus the rows above.
+    SAY "  others"
+    movsd xmm0, [total]
+    lea rcx, [chance]
+    mov rbx, [first_row]
+.subtract:
+    subsd xmm0, [rcx+rbx*8]
+    inc rbx
+    cmp rbx, rbp
+    jb .subtract
+    call put_bar
+.done:
+    call flush                      ; make this frame visible now
+    pop rbp
+    pop rbx
+    ret
+
+; find_chances: the chance of a state is |a|^2 = x^2 + y^2. The helpers are
+; the bits above bit n-1, so index AND (2^n - 1) is the search number; the
+; chances of states with the same number are added up. All in float64.
+;   r8 = 2^n - 1,  r9 = chance,  r10 = index,  r11 = search number
+;   xmm2 = total
+find_chances:
+    mov ecx, [search_n]
+    mov r8d, 1
+    shl r8, cl
+    dec r8
+    lea r9, [chance]
+    mov r10, r8
+.clear:
+    mov qword [r9+r10*8], 0
+    dec r10
+    jns .clear
+    xorpd xmm2, xmm2
+    xor r10d, r10d
+.next:
+    cvtps2pd xmm0, [r12+r10*8]      ; (x, y) as two float64
+    mulpd xmm0, xmm0
+    movapd xmm1, xmm0
+    unpckhpd xmm1, xmm1
+    addsd xmm0, xmm1                ; x^2 + y^2
+    addsd xmm2, xmm0
+    mov r11, r10
+    and r11, r8
+    addsd xmm0, [r9+r11*8]
+    movsd [r9+r11*8], xmm0
+    inc r10
+    cmp r10, r13
+    jb .next
+    movsd [total], xmm2
+    ret
+
+; put_bar: finish a row: " |#####     |  60.2%". The chance is in xmm0.
+;   rbx = characters left in the bar,  rbp = how many of them are still #
+put_bar:
+    push rbx
+    push rbp
+    movsd xmm1, xmm0
+    mulsd xmm1, [bar_scale]
+    cvtsd2si rbp, xmm1              ; rounds to the nearest whole number
+    mulsd xmm0, [per_mille]
+    cvtsd2si rax, xmm0
+    push rax
+    SAY " |"
+    mov ebx, BAR_WIDTH
+.next:
+    mov eax, ' '
+    mov ecx, '#'
+    dec rbp
+    cmovns eax, ecx                 ; # while the count is not used up
+    call put_char
+    dec ebx
+    jnz .next
+    mov al, '|'
+    call put_char
+    pop rax
+    mov r9d, 1                      ; one decimal
+    mov r10d, 6
+    call put_number
+    SAY "%", NEWLINE
+    pop rbp
+    pop rbx
+    ret
+
+; measure: draw one number at random, each with its own chance.
+; Pick a random point on a line as long as all the chances laid end to end,
+; then walk along them until the point is passed.
+;   xmm0 = distance still to walk,  xmm1 = this chance,  xmm2 = 0
+;   rcx = number,  rdx = the last number with a chance above 0,  r8 = 2^n
+measure:
+    mov eax, SYS_RANDOM
+    lea rdi, [random]
+    mov esi, 8
+    xor edx, edx
+    syscall
+    cmp rax, -EINTR
+    je measure
+    cmp rax, 8
+    jne err_random
+    mov rax, [random]
+    shr rax, 11                     ; 53 random bits, all a float64 can hold
+    cvtsi2sd xmm0, rax
+    mulsd xmm0, [two_to_m53]        ; now evenly spread from 0 up to 1
+    mulsd xmm0, [total]             ; the total is 1 but for rounding errors
+    mov ecx, [search_n]
+    mov r8d, 1
+    shl r8, cl
+    lea r9, [chance]
+    xorpd xmm2, xmm2
+    xor ecx, ecx
+    xor edx, edx
+.next:
+    movsd xmm1, [r9+rcx*8]
+    comisd xmm1, xmm2
+    jbe .skip                       ; a chance of 0 can never be drawn
+    mov rdx, rcx
+    subsd xmm0, xmm1
+    comisd xmm0, xmm2
+    jb .found
+.skip:
+    inc rcx
+    cmp rcx, r8
+    jb .next
+.found:
+    mov [measured], rdx
+    ret
+
+; put_summary: what came out, and what it took.
+put_summary:
+    SAY NEWLINE, "Measured: "
+    SAY_NUMBER [measured]
+    mov rax, [measured]
+    cmp rax, [target]
+    jne .missed
+    SAY " (the number we were looking for)"
+    jmp .numbers
+.missed:
+    SAY " (not the number we were looking for: bad luck, so run it again)"
+.numbers:
+    SAY NEWLINE, "Final chance of "
+    SAY_NUMBER [target]
+    SAY ": "
+    mov rcx, [target]
+    lea rdx, [chance]
+    movsd xmm0, [rdx+rcx*8]
+    mulsd xmm0, [millionth]
+    cvtsd2si rax, xmm0
+    mov r9d, 4                      ; millionths with four decimals: percent
+    xor r10d, r10d
+    call put_number
+    SAY "%", NEWLINE, "Rounds: "
+    SAY_NUMBER [rounds]
+    SAY NEWLINE, "Tries an ordinary search needs on average: "
+    mov ecx, [search_n]
+    dec ecx
+    mov eax, 1
+    shl eax, cl                     ; (2^n + 1) / 2 is 2^(n-1) and a half
+    call put_uint
+    SAY ".5", NEWLINE, "Gates: "
+    SAY_NUMBER r15
+    SAY " (only H, T and CNOT)", NEWLINE, "Qubits: "
+    SAY_NUMBER [num_qubits]
+    SAY " (search: "
+    SAY_NUMBER [search_n]
+    SAY ", helpers: "
+    mov rax, [num_qubits]
+    sub rax, [search_n]
+    call put_uint
+    SAY ")", NEWLINE, "Rounds are not time: simulating them takes more work than an ordinary search.", NEWLINE
     ret
 
 ; ============================================================================
@@ -998,9 +1340,14 @@ put_float:
     mov [rsi+2], al
     jmp put_str
 
-; put_uint: add the whole number in rax.
+; put_uint:   add the whole number in rax.
+; put_number: the same, with the last r9 digits after a decimal point, and
+;             spaces in front until it is at least r10 characters wide.
 ;   rsi = position in the text, moving left; r8 = 10
 put_uint:
+    xor r9d, r9d
+    xor r10d, r10d
+put_number:
     lea rsi, [numbuf+31]
     mov byte [rsi], 0
     mov r8d, 10
@@ -1010,9 +1357,24 @@ put_uint:
     add dl, '0'
     dec rsi
     mov [rsi], dl
+    dec r10
+    dec r9
+    jg .digit                       ; decimals are written even when 0
+    jl .whole
+    dec rsi                         ; that was the last decimal
+    mov byte [rsi], '.'
+    dec r10
+    jmp .digit                      ; at least one digit before the point
+.whole:
     test rax, rax
     jnz .digit
-    jmp put_str
+.pad:
+    test r10, r10
+    jle put_str
+    dec rsi
+    mov byte [rsi], ' '
+    dec r10
+    jmp .pad
 
 ; ============================================================================
 ; ERRORS
@@ -1066,6 +1428,7 @@ FILE_ERROR err_write,     "cannot write the output"
 FILE_ERROR err_grover,    "usage: qsim --grover n target [--save file]"
 FILE_ERROR err_search,    "the number of search qubits must be a whole number from 2 to 10"
 FILE_ERROR err_target,    "the target must be a whole number from 0 to 2^n - 1"
+FILE_ERROR err_random,    "cannot get random bytes from the kernel"
 LINE_ERROR err_gate,      "unknown gate (expected h, t, cx or qubits)"
 LINE_ERROR err_twice,     "'qubits' may appear only once"
 LINE_ERROR err_order,     "the 'qubits' line must come before any gate"

@@ -73,3 +73,19 @@
 - **Piece 3 done**: one round matches `(I - 2|s><s|)(I - 2|t><t|)` as a matrix, and the full search follows
   the formula after every round for n = 2 to 8. The chances are measured by running the first part of
   the saved circuit through the stage 1 mode, because the picture shows only one decimal.
+- **Piece 4 done**: the picture, the measurement with `getrandom`, and the summary.
+- **Piece 5 done**: the full test suite and `make test-grover-big`. All tests passed the first time they
+  were run, so there was no bug to chase with `gdb`.
+
+## Decisions made while building the picture
+
+- **"Seven neighbours"** means the 3 numbers before the target and the 4 after it, moved inwards at the ends.
+- **In-place drawing needs room.** The cursor cannot return to lines that have scrolled away, so if the
+  window is too small for a frame (35 rows by 60 columns for n = 5), the frames are printed one below
+  the other, still with the pauses.
+- **The final chance is also printed with four decimals**, so that it can be compared with Qiskit.
+- **The draw uses the sum of the chances**, which is about 5e-5 below 1 at n = 10 because of float32
+  rounding. The picture shows the chances as they are, without correcting them.
+- **Test 7 runs the other Grover tests on the broken copy**, and also on an unchanged copy, to show that
+  the failure comes from the change. The building-block tests are left out there, because they make
+  their own copies from the real source.
