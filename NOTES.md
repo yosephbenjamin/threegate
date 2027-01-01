@@ -229,3 +229,5 @@ timed next to the stage 2 version in the same minute.
 - **The laptop was on battery** (43% at the start, 35% at the end), which may lower its speed, for both programs.
 - **The final frame in the README leaves out rows that are all alike**, because the full 34 lines and "under one
   page" do not go together. The full frame is in `RESULTS-3.md`.
+- **Step 5 done**: the README, and `RESULTS-3.md` from a clean build. All tests pass.
+- **Stage 3 is complete, and the project is finished.**
