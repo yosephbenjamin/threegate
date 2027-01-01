@@ -89,3 +89,6 @@
 - **Test 7 runs the other Grover tests on the broken copy**, and also on an unchanged copy, to show that
   the failure comes from the change. The building-block tests are left out there, because they make
   their own copies from the real source.
+- **Piece 6 done**: README and `RESULTS-2.md`. The stage 1 commands gave identical results to the old
+  binary on 608 circuits and bad inputs.
+- **Stage 2 is complete.** Stage 3 is not started.
