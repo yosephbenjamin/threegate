@@ -65,6 +65,7 @@ SPINS       equ 2000                ; how often to look before going to sleep
 ; and SYSVSEM.
 CLONE_FLAGS equ 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000
 ; Without --threads, a smaller state than this (in amplitudes) uses one thread.
+; Measured with bench/crossover.py.
 THREADED_FROM equ 1 << 18
 ; Steps in the smallest piece of a job; a step handles 32 or 64 bytes. The
 ; tests set it to 1 with a build flag, so that tiny states are shared too.

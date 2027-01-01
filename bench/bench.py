@@ -172,11 +172,14 @@ def memory():
 
 
 def power():
-    """Such as "Discharging 80%": on battery a laptop may run slower."""
-    for battery in Path("/sys/class/power_supply").glob("*/capacity"):
+    """Such as "on mains, Charging 80%": on battery a laptop may run slower."""
+    supplies = Path("/sys/class/power_supply")
+    online = [f.read_text().strip() for f in supplies.glob("*/online")]
+    source = "unknown" if not online else "on mains" if "1" in online else "on battery"
+    for battery in supplies.glob("*/capacity"):
         status = (battery.parent / "status").read_text().strip()
-        return f"{status} {battery.read_text().strip()}%"
-    return "no battery"
+        return f"{source}, {status} {battery.read_text().strip()}%"
+    return f"{source}, no battery"
 
 
 def check_state(name, aer):
@@ -298,7 +301,7 @@ def milliseconds(ms):
 def table(results):
     lines = [f"{results['date']}, {results['processor']}, {results['cores']} logical "
              f"cores, Qiskit {results['qiskit']}, Aer {results['aer']}",
-             f"Battery: {results['power_at_start']} at the start, "
+             f"Power: {results['power_at_start']} at the start; "
              f"{results['power_at_end']} at the end",
              f"Median of {results['runs']} runs after one warm-up (fastest to slowest).", ""]
     for name, workload in results["workloads"].items():
@@ -372,13 +375,18 @@ def chart(results):
         side.set_visible(False)
     figure.suptitle("The same circuit in threegate and in Qiskit Aer", x=0.02, ha="left",
                     color=ink, fontsize=15, fontweight="bold")
-    on_battery = results["power_at_start"].startswith("Discharging")
+    source = {results[key].split(",")[0] for key in ("power_at_start", "power_at_end")}
+    source = source.pop() + " power" if len(source) == 1 else "power source changed"
     figure.text(0.02, 0.925, f"Median of {results['runs']} runs, single precision, on an "
                 f"{results['processor'].replace('(R)', '').replace('(TM)', '')} laptop"
-                + (" on battery power" if on_battery else ""), color=soft, fontsize=10)
-    figure.text(0.02, 0.018, "Below 18 qubits, threegate uses one thread unless told "
-                "otherwise.", color=soft, fontsize=9)
-    figure.tight_layout(rect=(0, 0.035, 1, 0.95))
+                f", {source}", color=soft, fontsize=10)
+    figure.text(0.02, 0.018, "One laptop, three circuits and only three gates. Aer is a "
+                "general-purpose simulator; Google's qsim was not tested.\n"
+                "Most of Aer's time in the search goes to numbers too small for the normal "
+                "format, which threegate treats as zero (see the README).\n"
+                "Below 18 qubits, threegate uses one thread unless told otherwise.",
+                color=soft, fontsize=9, linespacing=1.4)
+    figure.tight_layout(rect=(0, 0.085, 1, 0.95))
     figure.savefig(BENCH / "chart.png", facecolor=cream)
 
 

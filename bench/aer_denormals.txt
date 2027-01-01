@@ -1,0 +1,14 @@
+The search of the benchmark in Aer. Power: Charging 33% at the start, Charging 36% at the end.
+Median of 5 runs after one warm-up (fastest to slowest).
+  Aer, 1 thread, normal                10,710 ms  (10,609 to 12,435)
+      setting 0x1F80 before, 0x1F80 after the runs; multiplying denormals took 88 ms
+      final state: 1,870 of 262,144 floats are denormals (complex128)
+  Aer, 1 thread, denormals as zero        889 ms  (807 to 1,080)
+      setting 0x1F80 before, 0x9FC0 after the runs; multiplying denormals took 3 ms
+      final state: 0 of 262,144 floats are denormals (complex128)
+  Aer, all cores, normal               11,042 ms  (10,634 to 22,128)
+      setting 0x1F80 before, 0x1F80 after the runs; multiplying denormals took 117 ms
+      final state: 0 of 262,144 floats are denormals (complex128)
+  Aer, all cores, denormals as zero     4,856 ms  (4,428 to 8,137)
+      setting 0x1F80 before, 0x9FC0 after the runs; multiplying denormals took 9 ms
+      final state: 0 of 262,144 floats are denormals (complex128)

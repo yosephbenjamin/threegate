@@ -250,3 +250,31 @@ timed next to the stage 2 version in the same minute.
   `bench/old/qsim.asm`, which was to stay unchanged. So the comparison binary is still `bench/old/qsim`, and in
   the benchmark it is called "threegate stage 2": the same program, under its old name.
 - The environment variables of the tests changed with it: `THREEGATE` and `THREEGATE_SOURCE`.
+
+## Log of the final polish
+
+- **The rename is done.** Apart from the name, the source was identical, and all tests passed.
+- **Denormals are now zero on every thread.** `ldmxcsr` runs at the start of the program and at the start of every
+  worker. That covers the scalar code, the code without AVX2, and AVX2 with any number of threads. The search
+  takes about 170 ms on one thread instead of about 1850, and about 850 with `--scalar`. The stage 2 copy does not have it.
+- **New tests, `NoDenormals`**: a search with n = 9 leaves no denormals in any path. Without the setting every
+  path leaves thousands, and with the normal setting in the workers only, exactly the paths with workers fail.
+- **A side effect**: a leftover that used to be a denormal is now exactly 0, so the program does not print it.
+- **Not checked**: whether the processor knows "denormals are zero". Every processor with AVX2 does. Some very early
+  SSE2 processors do not, and there the program would crash at the start.
+- **The crossover was measured again and stays at 18 qubits.** The table is in `bench/crossover.txt`, made by
+  `bench/crossover.py`. At 17 qubits one thread wins in all three kinds of circuit (by 1.58, 1.33 and 1.09
+  times). At 18 all cores win the circuit of 2,000 gates by 1.39 times, and the one of 200 gates is a tie
+  (5.9 against 6.1 ms). Short circuits stay close to a tie up to 20 qubits. So the default did not need to change.
+- **Denormals slow Aer down too, and by more than anything else in this comparison.** The result is in
+  `bench/aer_denormals.txt`, made by `bench/aer_denormals.py`. The library contains no `ldmxcsr`, so Aer
+  leaves the normal setting alone. With denormals as zero, set from outside, the same search takes 889 ms on
+  one thread instead of 10,710, and 4,856 on all cores instead of 11,042.
+  - Two throwaway checks: with the normal setting, Aer's state holds up to 89,370 denormals (a third of all floats)
+    along the way, and with all cores they only disappear in the last 1% of the gates, which is why that final state
+    has none. And while it ran on all cores, `gdb` showed the new setting in 18 of the 36 threads of
+    the process; the other 18 belong to Python and NumPy.
+- **The main benchmark keeps Aer's default settings**, as the brief asks. The README gives both numbers, because
+  without the second one the chart would credit threegate's code with something one setting does.
+- **The laptop is on mains power**: Linux reports the adapter as online, and the battery went from 27% to 36% during
+  the first measurements. `bench.py` now writes down the power source at the start and at the end.
