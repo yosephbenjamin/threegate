@@ -16,7 +16,7 @@ The time for the gates alone after each step, in ms, each next to the stage 2 ve
 | 2. AVX2 | 1849 | 1536 | 5607 |
 | 3. threads | 1852 | 581 | 2357 |
 
-The stage 2 version itself took 2076 to 2154 and 7349 to 8099 on the last two during the later steps, because
+The stage 2 version itself took 2081 to 2154 and 7349 to 8099 on the last two during the later steps, because
 the laptop was warm. So step 1 changed nothing for them.
 
 Stripped size: 9136 bytes, under the 12 KB target.
