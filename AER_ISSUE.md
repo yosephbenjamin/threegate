@@ -44,12 +44,12 @@ Each pair runs the same gates, and only the rotation angle differs.
 
 | median of 5, 1 thread | Core Ultra 5 125H | Xeon 2.10 GHz (cloud VM, Python 3.12) |
 |---|---|---|
-| single, angle 1 | TODO | 563 ms |
-| **single, angle 2e-5** | **TODO** | **6,659 ms** |
-| double, angle 1 | TODO | 476 ms |
-| double, angle 2e-5 | TODO | 476 ms |
+| single, angle 1 | 420 ms | 563 ms |
+| **single, angle 2e-5** | **5,030 ms** | **6,659 ms** |
+| double, angle 1 | 344 ms | 476 ms |
+| double, angle 2e-5 | 343 ms | 476 ms |
 
-To check the cause, I switched on flush-to-zero and denormals-are-zero in Aer's job thread before the first run. On the laptop, the slow case dropped from 4,959 ms to 423 ms, and the other three stayed the same.
+To check the cause, I switched on flush-to-zero and denormals-are-zero in Aer's job thread before the first run. In a separate run of the same circuits on the laptop, the slow case dropped from 4,959 ms to 423 ms, and the other three barely changed.
 
 I first hit this with an ordinary circuit, Grover's search on 17 qubits in H, T and CNOT gates. It took 10,563 ms in single precision, 808 ms in double, and 769 ms in single with the two flags on. The denormals there are rounding leftovers in amplitudes that should be exactly 0.
 
