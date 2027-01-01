@@ -37,18 +37,18 @@ NumPy and Qiskit in `.venv`.
 ![Time for three circuits in threegate and in Qiskit Aer](bench/chart.png)
 
 This is one laptop, three circuits and only three gates. The chart shows Aer in single precision, like threegate, and
-that isn't Aer at its best. Against its shortest time in any setting measured here, the gap is about 3 to 5 times:
+that isn't Aer at its best. With the best setting I tried for each circuit, the gap is about 3 to 5 times:
 
 | Circuit | threegate | Aer at its best | Aer's setting | Gap |
 |---|---|---|---|---|
-| Search, 17 qubits | 168 ms | 769 ms | single precision, tiny numbers as zero, 1 thread | 4.6 times |
-| Random, 24 qubits | 670 ms | 2,218 ms | single precision, tiny numbers as zero, all cores | 3.3 times |
-| Random, 26 qubits | 2,596 ms | 7,584 ms | double precision, all cores | 2.9 times |
+| Search, 17 qubits | 170 ms | 797 ms | single precision, tiny numbers as zero, 1 thread | 4.7 times |
+| Random, 24 qubits | 691 ms | 2,122 ms | double precision, all cores | 3.1 times |
+| Random, 26 qubits | 2,614 ms | 8,065 ms | double precision, all cores | 3.1 times |
 
 So most of the gap the chart shows for the search is one processor setting, not better code. The search leaves many
 numbers too small for the normal single-precision format, which the processor handles very slowly. threegate treats
 them as zero, and Aer doesn't. In double precision, which is Aer's default, Aer doesn't have this problem: it does the
-search in 808 ms without any special setting, while threegate has only single precision.
+search in 827 ms without any special setting, while threegate has only single precision.
 
 Aer is a general-purpose simulator: it runs any gate and much more, while threegate is built for only these three.
 Google's qsim, a well-known simulator for the same job, wasn't tested.
@@ -56,8 +56,8 @@ Google's qsim, a well-known simulator for the same job, wasn't tested.
 Both ran the same gates, and in single precision their final states agree. Only the simulation is timed: for
 threegate the pass over the gates, for Aer the time it reports itself. In the chart, Aer had its default settings
 apart from the precision. Its transpiler was not used, and the laptop was on mains power. `make bench` repeats the
-chart and `bench/aer_denormals.py` the other settings. Both also need Qiskit Aer, and the chart needs matplotlib. The
-two random circuits were timed again for the table, in turns with Aer, so they differ a little from the chart.
+chart, and `bench/aer_denormals.py --best` repeats the table. Both also need Qiskit Aer, and the chart needs
+matplotlib. The table comes from a run of its own, so its times for threegate differ a little from the chart.
 
 ## How it works
 

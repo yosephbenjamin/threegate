@@ -4,9 +4,9 @@
                                                  all cores: aer_denormals.txt
     python bench/aer_denormals.py --precision    1 thread, single and double
                                                  precision: aer_precision.txt
-    python bench/aer_denormals.py --random       the two random circuits on all
-                                                 cores, and threegate next to
-                                                 them: aer_random.txt
+    python bench/aer_denormals.py --best         all three circuits, threegate
+                                                 against Aer in each setting that
+                                                 could be its best: aer_best.txt
 
 Aer never changes how the processor treats denormals. So this runs the search
 of the benchmark in Aer twice: with the normal setting, and with denormals
@@ -131,20 +131,27 @@ def ask(process, request):
     return json.loads(process.stdout.readline())
 
 
-def random_circuits():
-    """Is there a setting in which Aer does better on the random circuits?"""
+def best_settings():
+    """threegate against Aer in every setting that could be its best."""
     make_circuits()
-    lines = [f"The random circuits on all cores. Power: {power()} at the start.",
+    lines = ["threegate against Aer in the settings that could be its best. "
+             f"Power: {power()} at the start.",
              f"Median of {RUNS} runs after one warm-up (shortest to longest)."]
+    random_settings = {
+        "Aer, single, denormals as zero, all cores": (0, "single", ZERO),
+        "Aer, double, all cores": (0, "double", NORMAL)}
+    settings = {
+        "grover": {
+            "Aer, single, denormals as zero, 1 thread": (1, "single", ZERO),
+            "Aer, double, 1 thread": (1, "double", NORMAL),
+            "Aer, double, all cores": (0, "double", NORMAL)},
+        "random": random_settings, "large": random_settings}
     order = random.Random(SEED)
-    for name in ("random", "large"):
+    for name, choices in settings.items():
         title, n, _ = WORKLOADS[name]
         assert memory()[0] > 2**n * 16 * 4, "not enough free memory"
-        processes = {
-            "Aer, single precision": start(name, 0, "single", NORMAL),
-            "Aer, single, denormals as zero": start(name, 0, "single", ZERO),
-            "Aer, double precision": start(name, 0, "double", NORMAL)}
-        times = {"threegate, single precision": [], **{key: [] for key in processes}}
+        processes = {key: start(name, *choice) for key, choice in choices.items()}
+        times = {"threegate": [], **{key: [] for key in processes}}
         for number in range(RUNS + 1):                  # the first is a warm-up
             turns = list(times)
             order.shuffle(turns)
@@ -152,18 +159,20 @@ def random_circuits():
                 ms = ask(processes[key], "run") if key in processes else run_threegate(NEW, name)
                 if number:
                     times[key].append(ms)
+        medians = {key: statistics.median(ms) for key, ms in times.items()}
         lines += ["", title]
         for key, ms in times.items():
             note = ""
             if key in processes:
-                note = f"  setting 0x{ask(processes[key], 'setting'):04X}"
+                assert ask(processes[key], "setting") == choices[key][2]
                 processes[key].stdin.close()
                 processes[key].wait()
-            lines.append(f"  {key:<32}{statistics.median(ms):>8,.0f} ms  "
+                note = f"  {medians[key] / medians['threegate']:.1f} times threegate"
+            lines.append(f"  {key:<42}{medians[key]:>7,.0f} ms  "
                          f"({min(ms):,.0f} to {max(ms):,.0f}){note}")
-        print("\n".join(lines[-5:]), flush=True)
+        print("\n".join(lines[-len(times) - 1:]), flush=True)
     lines += ["", f"Power at the end: {power()}"]
-    (BENCH / "aer_random.txt").write_text("\n".join(lines) + "\n")
+    (BENCH / "aer_best.txt").write_text("\n".join(lines) + "\n")
 
 
 def main(by_precision):
@@ -216,8 +225,8 @@ def main(by_precision):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
         worker(sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]))
-    elif sys.argv[1:] == ["--random"]:
-        random_circuits()
+    elif sys.argv[1:] == ["--best"]:
+        best_settings()
     elif sys.argv[1:] in ([], ["--precision"]):
         main(by_precision=bool(sys.argv[1:]))
     else:

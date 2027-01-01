@@ -310,3 +310,19 @@ timed next to the stage 2 version in the same minute.
 - **Not measured**: the random circuits on 1 thread in these two settings, and the search in double precision on all
   cores. Nor was it looked into why denormals as zero also helps Aer on the random circuits.
 - The tables in `RESULTS-4.md` are real output and stay as they are. The chart has the same bars and a new line of text.
+
+# The comparison again, on a quiet laptop
+
+- **The best-setting comparison was repeated**, because another program may have been running the time before.
+  `bench/aer_denormals.py --best` replaces `--random` and covers all three circuits in one run. Its output,
+  `bench/aer_best.txt`, replaces `bench/aer_random.txt`. This time the processor time of other programs was compared
+  before and after: at most 10 seconds out of 193. Programs that Windows hides from a normal user are not in that.
+- **The gaps are now 4.7, 3.1 and 3.1 times** (they were 4.6, 3.3 and 2.9). At 24 qubits Aer's best setting is now double
+  precision, but it is close to single with denormals as zero, and their ranges overlap.
+- **The search in double precision on all cores** was new: 4,430 ms, so one thread is better there.
+- **threegate takes 691 ms at 24 qubits here and 583 in `make bench`.** So that difference did not come from another
+  program. The reason was not looked into. The README uses the times from this run on both sides.
+- **The chart** calls the stage 2 version "threegate, first version". Its bars still come from `make bench`, which was not
+  run again. The tables in the results keep the old label.
+- **`AER_ISSUE.md` was replaced** by a version from outside this folder, and `aer_test.py` is the script in it, unchanged.
+  It runs without errors. The TODOs in the draft are left open on purpose.

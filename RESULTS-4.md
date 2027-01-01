@@ -63,6 +63,35 @@ Median of 5 runs after one warm-up (shortest to longest).
       final state: 0 of 262,144 floats are denormals (complex128)
 ```
 
+## Against Aer at its best
+
+Added later the same day, with the same program. The benchmark above has Aer in single precision only. This run has the
+settings that could be its best, taking turns with threegate. No other program that could be seen used more than 10
+seconds of processor time during its 193 seconds.
+
+```
+threegate against Aer in the settings that could be its best. Power: on mains, Charging 98% at the start.
+Median of 5 runs after one warm-up (shortest to longest).
+
+Grover's search: 17 qubits, 29,560 gates
+  threegate                                     170 ms  (169 to 175)
+  Aer, single, denormals as zero, 1 thread      797 ms  (784 to 809)  4.7 times threegate
+  Aer, double, 1 thread                         827 ms  (803 to 850)  4.9 times threegate
+  Aer, double, all cores                      4,430 ms  (4,215 to 5,015)  26.1 times threegate
+
+Random circuit: 24 qubits, 200 gates
+  threegate                                     691 ms  (668 to 846)
+  Aer, single, denormals as zero, all cores   2,277 ms  (2,201 to 2,648)  3.3 times threegate
+  Aer, double, all cores                      2,122 ms  (1,926 to 2,567)  3.1 times threegate
+
+Random circuit: 26 qubits, 200 gates
+  threegate                                   2,614 ms  (2,528 to 2,818)
+  Aer, single, denormals as zero, all cores   9,039 ms  (7,647 to 10,202)  3.5 times threegate
+  Aer, double, all cores                      8,065 ms  (7,655 to 8,372)  3.1 times threegate
+
+Power at the end: on battery, Discharging 98%
+```
+
 ## The thread crossover
 
 It stays at 18 qubits, so the default did not change.

@@ -351,7 +351,7 @@ def chart(results):
                           textcoords="offset points", va="center",
                           color=ink, fontsize=10, bbox=clear)
             ticks.append(y)
-            names.append(contender)
+            names.append(contender.replace(" stage 2", ", first version"))
             y += 1
         y += 0.7
     axes.set_yticks(ticks, names, fontsize=10, color=ink)
