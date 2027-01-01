@@ -1,0 +1,4 @@
+single, angle 1: 421 ms
+single, angle 2e-05: 4,959 ms
+double, angle 1: 342 ms
+double, angle 2e-05: 342 ms

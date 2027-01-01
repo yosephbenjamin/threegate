@@ -283,3 +283,18 @@ timed next to the stage 2 version in the same minute.
   those of stage 3, which ran on battery.
 - **The word for the range in the tables** is now "shortest to longest".
 - **The final polish is complete.** Real output is in `RESULTS-4.md`.
+
+# The draft issue for Aer
+
+- **`AER_ISSUE.md` is a draft. It has not been posted.**
+- **Double precision isn't affected.** `bench/aer_denormals.py --precision` runs the search on 1 thread and writes
+  `bench/aer_precision.txt`: single takes 10,563 ms, or 769 with denormals as zero; double takes 808, or 801. The
+  state in double precision had no denormals, neither after a quarter of the gates nor at the end.
+- **The precision runs have a file of their own**, so `bench/aer_denormals.txt`, which the README quotes, stays as it was.
+  The script now also counts denormals after a quarter of the gates. Its old mode still works (one short run).
+- **The small script is `bench/aer_issue.py`**, with its output in `bench/aer_issue.txt`. It is an Ising model with 18
+  qubits and 20 time steps. A tiny angle makes the denormals, and the same gates with a large angle are the comparison.
+  With the setting forced on, in a throwaway check, its four times were 422, 423, 343 and 346 ms.
+- **Aer 0.10.4** removed `-ffast-math` (pull request 1469, for issue 1461), because it switched on flush to zero for the
+  whole process. This comes from the pull request and its release note. 0.10.3 was not run here.
+- **The C++ class in the draft was not compiled**: there is no C++ compiler on this laptop. The draft says so.

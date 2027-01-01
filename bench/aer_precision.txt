@@ -1,0 +1,18 @@
+The search of the benchmark in Aer, on 1 thread. Power: on mains, Charging 84% at the start, on mains, Charging 85% at the end.
+Median of 5 runs after one warm-up (shortest to longest).
+  Aer, single precision, normal              10,563 ms  (10,530 to 10,574)
+      setting 0x1F80 before, 0x1F80 after the runs; multiplying denormals took 78 ms
+      denormals: 89,370 of 262,144 floats after a quarter of the gates, 1,870 at the end
+      smallest number that is not 0: 1.4e-45 and 2.3e-41
+  Aer, single precision, denormals as zero      769 ms  (760 to 776)
+      setting 0x1F80 before, 0x9FC0 after the runs; multiplying denormals took 4 ms
+      denormals: 0 of 262,144 floats after a quarter of the gates, 0 at the end
+      smallest number that is not 0: 1.2e-38 and 1.2e-38
+  Aer, double precision, normal                 808 ms  (799 to 836)
+      setting 0x1F80 before, 0x1F80 after the runs; multiplying denormals took 172 ms
+      denormals: 0 of 262,144 floats after a quarter of the gates, 0 at the end
+      smallest number that is not 0: 2.2e-47 and 1.6e-37
+  Aer, double precision, denormals as zero      801 ms  (795 to 832)
+      setting 0x1F80 before, 0x9FC0 after the runs; multiplying denormals took 10 ms
+      denormals: 0 of 262,144 floats after a quarter of the gates, 0 at the end
+      smallest number that is not 0: 2.2e-47 and 1.6e-37

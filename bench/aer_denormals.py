@@ -1,6 +1,9 @@
-"""Do denormals slow Aer down in the search? Writes aer_denormals.txt.
+"""Do denormals slow Aer down in the search?
 
-    python bench/aer_denormals.py
+    python bench/aer_denormals.py                single precision, 1 thread and
+                                                 all cores: aer_denormals.txt
+    python bench/aer_denormals.py --precision    1 thread, single and double
+                                                 precision: aer_precision.txt
 
 Aer never changes how the processor treats denormals. So this runs the search
 of the benchmark in Aer twice: with the normal setting, and with denormals
@@ -10,7 +13,8 @@ The setting (MXCSR) belongs to a thread, and new threads inherit it. Aer runs
 its jobs in one thread, which starts Aer's others. So each combination gets a
 process of its own, and the setting is made in that thread before the first job.
 Two checks show that it works: the time of a multiplication of denormals in
-that same thread, and the number of denormals left in Aer's final state.
+that same thread, and the number of denormals in Aer's state, after a quarter of
+the gates and at the end.
 """
 
 import ctypes
@@ -50,36 +54,50 @@ def mxcsr_functions():
     return write, read
 
 
-def worker(threads, setting):
+def worker(threads, precision, setting):
     from qiskit import QuantumCircuit
     from qiskit_aer import AerSimulator
     from qiskit_aer.jobs import utils
 
     write, read = mxcsr_functions()
+    real, cplx = {"single": ("<f4", "<c8"), "double": ("<f8", "<c16")}[precision]
+    limit = np.finfo(real).tiny             # anything smaller is a denormal
 
     def in_aer_thread(function, *args):
         return utils.DEFAULT_EXECUTOR.submit(function, *args).result()
 
     def multiply_denormals():
-        tiny = np.full(2**20, 1e-40, np.float32)
+        tiny = np.full(2**20, limit / 100, real)
         out = np.empty_like(tiny)
         start = time.perf_counter()
         for _ in range(20):
-            np.multiply(tiny, np.float32(0.7), out=out)
+            np.multiply(tiny, tiny.dtype.type(0.7), out=out)
         return (time.perf_counter() - start) * 1000
 
     before = in_aer_thread(read)
     in_aer_thread(write, setting)
-    simulator = AerSimulator(method="statevector", precision="single",
+    simulator = AerSimulator(method="statevector", precision=precision,
                              max_parallel_threads=threads)
     lines = path_of("grover").read_text().split("\n")
-    circuit = QuantumCircuit(int(lines[0].split()[1]))
-    for line in lines[1:-1]:
-        gate, *qubits = line.split()
-        getattr(circuit, gate)(*map(int, qubits))
-    with_state = circuit.copy()
+    gates = [line.split() for line in lines[1:-1]]
+
+    def build(count):
+        circuit = QuantumCircuit(int(lines[0].split()[1]))
+        for gate, *qubits in gates[:count]:
+            getattr(circuit, gate)(*map(int, qubits))
+        return circuit
+
+    def look_at_state(count):
+        """(denormals, smallest number that is not 0) after the first gates."""
+        circuit = build(count)
+        circuit.save_statevector()
+        state = simulator.run(circuit, shots=1).result().data(0)["statevector"]
+        size = np.abs(np.asarray(state).astype(cplx).view(real))
+        size = size[size > 0]
+        return int(np.count_nonzero(size < limit)), float(size.min())
+
+    circuit = build(len(gates))
     circuit.save_amplitudes([0])
-    with_state.save_statevector()
 
     for request in sys.stdin:
         if request == "run\n":
@@ -87,24 +105,28 @@ def worker(threads, setting):
             assert result.success
             print(json.dumps(result.to_dict()["results"][0]["time_taken"] * 1000), flush=True)
             continue
-        state = np.asarray(simulator.run(with_state, shots=1).result()
-                           .data(0)["statevector"])
-        size = np.abs(state.astype("<c8").view("<f4"))
         print(json.dumps({
             "before": before, "after": in_aer_thread(read),
             "multiply_ms": in_aer_thread(multiply_denormals),
-            "denormals": int(np.count_nonzero((size > 0) & (size < 2.0**-126))),
-            "floats": len(size), "type": str(state.dtype)}), flush=True)
+            "quarter": look_at_state(len(gates) // 4), "end": look_at_state(len(gates)),
+            "floats": 2 ** circuit.num_qubits * 2}), flush=True)
 
 
-def main():
+def main(by_precision):
     make_circuits()
     started = power()
     processes = {}
-    for threads, label in ((1, "1 thread"), (0, "all cores")):
+    if by_precision:
+        kinds = [("single precision", 1, "single"), ("double precision", 1, "double")]
+        what, file = "on 1 thread", "aer_precision.txt"
+    else:
+        kinds = [("1 thread", 1, "single"), ("all cores", 0, "single")]
+        what, file = "in single precision", "aer_denormals.txt"
+    for label, threads, precision in kinds:
         for name, setting in SETTINGS.items():
             processes[label, name] = subprocess.Popen(
-                [sys.executable, __file__, "--worker", str(threads), str(setting)],
+                [sys.executable, __file__, "--worker", str(threads), precision,
+                 str(setting)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def ask(key, request):
@@ -125,27 +147,31 @@ def main():
             if number:
                 times[key].append(ms)
 
-    lines = [f"The search of the benchmark in Aer. Power: {started} at the start, "
+    lines = [f"The search of the benchmark in Aer, {what}. Power: {started} at the start, "
              f"{power()} at the end.",
              f"Median of {RUNS} runs after one warm-up (shortest to longest)."]
     for key, ms in times.items():
         check = ask(key, "check")
         lines += [
-            f"  Aer, {', '.join(key):<30}{statistics.median(ms):>8,.0f} ms  "
+            f"  Aer, {', '.join(key):<36}{statistics.median(ms):>8,.0f} ms  "
             f"({min(ms):,.0f} to {max(ms):,.0f})",
             f"      setting 0x{check['before']:04X} before, 0x{check['after']:04X} after the "
             f"runs; multiplying denormals took {check['multiply_ms']:.0f} ms",
-            f"      final state: {check['denormals']:,} of {check['floats']:,} floats are "
-            f"denormals ({check['type']})"]
+            f"      denormals: {check['quarter'][0]:,} of {check['floats']:,} floats after a "
+            f"quarter of the gates, {check['end'][0]:,} at the end",
+            f"      smallest number that is not 0: {check['quarter'][1]:.1e} and "
+            f"{check['end'][1]:.1e}"]
         processes[key].stdin.close()
         processes[key].wait()
     text = "\n".join(lines) + "\n"
-    (BENCH / "aer_denormals.txt").write_text(text)
+    (BENCH / file).write_text(text)
     print("\n" + text)
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
-        worker(int(sys.argv[2]), int(sys.argv[3]))
+        worker(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]))
+    elif sys.argv[1:] in ([], ["--precision"]):
+        main(by_precision=bool(sys.argv[1:]))
     else:
-        main()
+        raise SystemExit(__doc__)
