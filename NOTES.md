@@ -37,3 +37,35 @@
 - **Piece 6 done**: the 28-qubit run passes. Its tolerance is 1e-9, stricter than the brief's 1e-5,
   because 1e-5 is large next to an amplitude of 6.1e-5.
 - **Stage 1 is complete.** Real output is in `RESULTS.md`. Stage 2 is not started.
+
+# Stage 2: Grover's search
+
+## Plan
+
+1. Arguments, `--save`, X and Toffoli. Test, commit.
+2. MCZ with its ladder of helpers. Test, commit.
+3. One round, then the full search. Test, commit.
+4. The display and the measurement. Test, commit.
+5. The full test suite and `make test-grover-big`. Commit.
+6. README, RESULTS-2.md, final runs. Commit, then stop. Stage 3 is not started.
+
+## Checks before starting
+
+- A throwaway NumPy script confirmed the K table and every chance in the brief, and that the gate
+  recipe gives the right answer when run through the stage 1 `qsim`.
+- Float32 drift was measured, not guessed: at n = 10 (28,360 to 31,360 gates) the chance ends about
+  5e-5 below the formula. The limit is 1e-3, so the stage 1 gates stay as they are.
+
+## Decisions where the brief left room
+
+- **Two passes, like stage 1.** With `--save`, pass 1 writes the gates and pass 2 runs them. Both use
+  the same code, so the saved circuit is the one that runs.
+- **New tests are in `tests/test_grover.py`**, so the stage 1 test file stays unchanged.
+- **The building blocks are tested alone**: a temporary copy of the simulator gets one block as its whole
+  circuit, and the saved gates are compared with Qiskit's X, CCX and multi-controlled Z as full matrices.
+- **Numbers must be plain digits**: `+5`, `5.0` and ` 5` are errors.
+- **The stage 1 usage message is unchanged.** `--grover` has its own.
+
+## Log
+
+- **Piece 1 done**: arguments, `--save`, X and Toffoli. X and Toffoli match Qiskit as matrices.

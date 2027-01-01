@@ -4,6 +4,8 @@
 ;
 ;   ./qsim circuit.txt            print the non-zero amplitudes
 ;   ./qsim circuit.txt out.bin    write the full state to a file
+;   ./qsim --grover 5 19          search for 19 among 2^5 numbers, on screen
+;   ./qsim --grover 5 19 --save out.txt    also save the circuit it runs
 ;
 ; THE STATE
 ;   n qubits need N = 2^n complex numbers ("amplitudes"). Each one is two
@@ -23,6 +25,10 @@
 ;   rbx = reading position in the circuit text
 ;   rbp = end of the circuit text
 ; After the circuit has run, rbx, rbp and r15 are reused for printing.
+; With --grover there is no circuit text, and the meanings are:
+;   r14 = 0 while saving the circuit, 1 while running it
+;   r15 = number of gates so far
+;   rbx, rbp = loop counters; every function there gives them back unchanged
 ; All other registers are scratch: any `call` may change them.
 ; ============================================================================
 
@@ -76,6 +82,12 @@ qubit_b:    resq 1                  ; second qubit (the target of cx)
 text_len:   resq 1                  ; bytes in the circuit file
 out_fd:     resq 1                  ; file that flush writes to
 out_len:    resq 1                  ; bytes waiting in outbuf
+search_n:   resq 1                  ; --grover: number of search qubits, n
+target:     resq 1                  ; --grover: the number to look for
+rounds:     resq 1                  ; --grover: how many rounds, K
+tof_a:      resq 1                  ; the three qubits of the current Toffoli
+tof_b:      resq 1
+tof_c:      resq 1
 numbuf:     resb 32                 ; space to build one number as text
 outbuf:     resb OUTBUF_SIZE        ; text waiting to be written
 text:       resb MAX_TEXT + 1       ; the circuit file, plus one newline
@@ -89,6 +101,11 @@ ten_to_10:  dq 1.0e10
 str_name:   db "qsim: ", 0
 str_line:   db "line ", 0
 str_colon:  db ": ", 0
+str_qubits: db "qubits ", 0
+str_grover: db "--grover", 0
+str_save:   db "--save", 0
+; The best number of rounds for n = 0 to 10 (0 and 1 are not used).
+round_table: db 0, 0, 1, 2, 3, 4, 6, 8, 12, 17, 25
 
 ; ============================================================================
 section .text
@@ -101,6 +118,11 @@ _start:
     mov rax, [rsp]
     cmp rax, 2
     jb err_usage
+    mov rdi, [rsp+16]
+    lea rsi, [str_grover]
+    call same_text
+    je grover                       ; the first argument is --grover
+    mov rax, [rsp]
     cmp rax, 3
     ja err_usage
     mov rax, [rsp+16]
@@ -460,6 +482,236 @@ gate_cx:
     ret
 
 ; ============================================================================
+; GROVER'S SEARCH: THE COMMAND
+; ============================================================================
+
+; grover: run `qsim --grover n target [--save file]`. We arrive by a jump from
+; _start, so the command line is still on the stack:
+;   [rsp+24] = n, [rsp+32] = target, [rsp+40] = --save, [rsp+48] = file name
+grover:
+    mov rax, [rsp]
+    cmp rax, 4
+    je .numbers
+    cmp rax, 6
+    jne err_grover
+    mov rdi, [rsp+40]
+    lea rsi, [str_save]
+    call same_text
+    jne err_grover
+    mov rax, [rsp+48]
+    mov [out_path], rax
+
+.numbers:
+    mov rdi, [rsp+24]
+    call read_arg
+    cmp rax, 2
+    jb err_search
+    cmp rax, 10
+    ja err_search
+    mov [search_n], rax
+    lea rsi, [round_table]
+    movzx ecx, byte [rsi+rax]
+    mov [rounds], rcx
+    ; Total qubits: n, plus n-3 helpers when n is more than 3.
+    lea rcx, [rax+rax-3]
+    cmp rcx, rax
+    cmovb rcx, rax                  ; the larger of n and 2n-3
+    mov [num_qubits], rcx
+
+    mov rdi, [rsp+32]
+    call read_arg
+    mov rdx, rax
+    mov rcx, [search_n]
+    shr rdx, cl                     ; anything left means target >= 2^n
+    jnz err_target
+    mov [target], rax
+
+    ; Pass 1, only with --save: write the gates to the file.
+    cmp qword [out_path], 0
+    je .run
+    call open_output
+    xor r14d, r14d
+    call save_header
+    call grover_circuit
+    call flush
+    call close_output
+    mov qword [out_path], 0
+.run:
+    ; Pass 2: the same gates again, now applied to the state.
+    call open_output                ; no path: the screen
+    call alloc_state
+    mov r14d, 1
+    xor r15d, r15d
+    call grover_circuit
+
+    mov eax, SYS_EXIT
+    xor edi, edi
+    syscall
+
+; same_text: compare the texts at rdi and rsi. `je` jumps if they are equal.
+same_text:
+    mov al, [rdi]
+    cmp al, [rsi]
+    jne .done
+    inc rdi
+    inc rsi
+    test al, al                     ; both ended: this also sets "equal"
+    jnz same_text
+.done:
+    ret
+
+; read_arg: turn the argument at rdi into a number in rax.
+; Anything but plain digits gives 2^64 - 1, which every range check rejects.
+; Huge numbers are held at 1000000, as in read_number.
+read_arg:
+    xor eax, eax
+.digit:
+    movzx edx, byte [rdi]
+    sub edx, '0'
+    cmp edx, 9                      ; also fails on the end of an empty text
+    ja .bad
+    imul rax, rax, 10
+    add rax, rdx
+    cmp rax, 1000000
+    jbe .small
+    mov eax, 1000000
+.small:
+    inc rdi
+    cmp byte [rdi], 0
+    jne .digit
+    ret
+.bad:
+    mov rax, -1
+    ret
+
+; ============================================================================
+; GROVER'S SEARCH: THE BUILDING BLOCKS
+; ============================================================================
+; Everything below ends in do_h, do_t or do_cx. While r14 = 1 they apply the
+; gate, while r14 = 0 they write it to the saved file as a line of text. The
+; same code makes both, so the saved circuit is the one that runs.
+
+; do_h, do_t: one gate on qubit rdi.   do_cx: control rdi, target rsi.
+do_h:
+    inc r15
+    test r14, r14
+    jnz gate_h
+    mov al, 'h'
+    jmp save_gate
+do_t:
+    inc r15
+    test r14, r14
+    jnz gate_t
+    mov al, 't'
+save_gate:                          ; "h 3": letter in al, qubit in rdi
+    push rdi
+    call put_char
+    pop rdi
+    call save_qubit
+    mov al, NEWLINE
+    jmp put_char
+do_cx:
+    inc r15
+    test r14, r14
+    jnz gate_cx
+    push rsi
+    push rdi
+    mov al, 'c'
+    call put_char
+    mov al, 'x'
+    call put_char
+    pop rdi
+    call save_qubit
+    pop rdi
+    call save_qubit
+    mov al, NEWLINE
+    jmp put_char
+save_qubit:                         ; " 3": a space and the number in rdi
+    push rdi
+    mov al, ' '
+    call put_char
+    pop rax
+    jmp put_uint
+
+; save_header: the first line of the saved file, such as "qubits 7".
+save_header:
+    lea rsi, [str_qubits]
+    call put_str
+    mov rax, [num_qubits]
+    call put_uint
+    mov al, NEWLINE
+    jmp put_char
+
+; T eight times does nothing, so T seven times undoes one T.
+do_tdg:                             ; T-dagger on qubit rdi
+    mov ecx, 7
+    jmp do_t_times
+do_z:                               ; Z on qubit rdi
+    mov ecx, 4
+do_t_times:                         ; T on qubit rdi, ecx times
+    push rbx
+    push rbp
+    mov rbx, rdi
+    mov ebp, ecx
+.next:
+    mov rdi, rbx
+    call do_t
+    dec ebp
+    jnz .next
+    pop rbp
+    pop rbx
+    ret
+
+; do_x: X = H, Z, H on qubit rdi. It swaps 0 and 1.
+do_x:
+    push rdi
+    call do_h
+    mov rdi, [rsp]                  ; the saved qubit, still on the stack
+    call do_z
+    pop rdi
+    jmp do_h
+
+; do_toffoli: flip qubit c (rdx) where qubits a (rdi) and b (rsi) are both 1.
+; ON applies a one-qubit block to one of the three; CX_ is a CNOT of two.
+%macro ON 2
+    mov rdi, [tof_%2]
+    call %1
+%endmacro
+%macro CX_ 2
+    mov rdi, [tof_%1]
+    mov rsi, [tof_%2]
+    call do_cx
+%endmacro
+do_toffoli:
+    mov [tof_a], rdi
+    mov [tof_b], rsi
+    mov [tof_c], rdx
+    ON  do_h, c
+    CX_ b, c
+    ON  do_tdg, c
+    CX_ a, c
+    ON  do_t, c
+    CX_ b, c
+    ON  do_tdg, c
+    CX_ a, c
+    ON  do_t, b
+    ON  do_t, c
+    ON  do_h, c
+    CX_ a, b
+    ON  do_t, a
+    ON  do_tdg, b
+    CX_ a, b
+    ret
+
+; ============================================================================
+; GROVER'S SEARCH: THE ALGORITHM
+; ============================================================================
+
+; grover_circuit: every gate of the search, in order.
+grover_circuit:
+    ret
+
+; ============================================================================
 ; OUTPUT
 ; ============================================================================
 
@@ -486,6 +738,10 @@ write_output:
     mov rsi, r12
     lea rdx, [r13*8]
     call write_all
+    ; fall through: close the file
+
+; close_output: close the output file.
+close_output:
     mov eax, SYS_CLOSE              ; some disks report errors only here
     mov rdi, [out_fd]
     syscall
@@ -679,6 +935,9 @@ FILE_ERROR err_no_qubits, "the circuit file has no 'qubits' line"
 FILE_ERROR err_memory,    "not enough memory for the state"
 FILE_ERROR err_create,    "cannot create the output file"
 FILE_ERROR err_write,     "cannot write the output"
+FILE_ERROR err_grover,    "usage: qsim --grover n target [--save file]"
+FILE_ERROR err_search,    "the number of search qubits must be a whole number from 2 to 10"
+FILE_ERROR err_target,    "the target must be a whole number from 0 to 2^n - 1"
 LINE_ERROR err_gate,      "unknown gate (expected h, t, cx or qubits)"
 LINE_ERROR err_twice,     "'qubits' may appear only once"
 LINE_ERROR err_order,     "the 'qubits' line must come before any gate"
