@@ -4,15 +4,23 @@
     python tests/test_speed.py ClassName       one group of tests
 
 Every path must give the same answer as Qiskit, whichever qubits the gates
-act on.
+act on. Small states are normally too small to share between threads, so
+these tests use a build where the smallest piece of work is one step.
+
+The environment variable QSIM_SOURCE selects another source file for that
+build. The BrokenCopies tests use it to run this file on a broken simulator.
 """
 
+import hashlib
 import os
 import random
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -21,12 +29,21 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 QSIM = str(ROOT / "qsim")
+SOURCE = Path(os.environ.get("QSIM_SOURCE", ROOT / "qsim.asm"))
+CORES = len(os.sched_getaffinity(0))
 
 SEED = 20270103
 TOLERANCE = 1e-5              # largest allowed |difference| of an amplitude
 
-# Name of each path: the options that select it.
-PATHS = {"scalar": ["--scalar"], "AVX2": []}
+# Name of each path: the build it uses and the options that select it.
+PATHS = {
+    "scalar": ("shared", ["--scalar"]),
+    "AVX2, 1 thread": ("shared", ["--threads", "1"]),
+    "AVX2, 2 threads": ("shared", ["--threads", "2"]),
+    f"AVX2, all {CORES} cores": ("shared", ["--threads", str(CORES)]),
+    "no AVX2 in the processor": ("no-avx2", []),
+}
+BUILD_FLAGS = {"shared": "-DMIN_PIECE=1", "no-avx2": "-DNO_AVX2"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -40,6 +57,11 @@ def setUpModule():
     global WORK
     BUILD.mkdir(exist_ok=True)
     WORK = Path(tempfile.mkdtemp(prefix="speed-", dir=BUILD))
+    for name, flag in BUILD_FLAGS.items():
+        subprocess.run(["nasm", "-f", "elf64", flag, "-o", WORK / "test.o", SOURCE],
+                       check=True)
+        subprocess.run(["ld", "-static", "-o", WORK / name, WORK / "test.o"],
+                       check=True)
 
 
 def tearDownModule():
@@ -91,8 +113,8 @@ def random_gates(rng, num_qubits, count):
 class PathTest(unittest.TestCase):
     def check_paths(self, num_qubits, gates, expected, worst):
         """Run every path; `worst` collects the largest difference of each."""
-        for path, options in PATHS.items():
-            state = run_state(num_qubits, gates, options)
+        for path, (build, options) in PATHS.items():
+            state = run_state(num_qubits, gates, options, WORK / build)
             difference = np.max(np.abs(state.astype(np.complex128) - expected))
             if not difference <= TOLERANCE:       # so that NaN fails too
                 self.fail(f"{path} differs from Qiskit by {difference:.3g}\n"
@@ -101,8 +123,10 @@ class PathTest(unittest.TestCase):
             worst[path] = max(worst.get(path, 0), difference)
 
     def report_worst(self, count, worst):
-        figures = ", ".join(f"{path} {value:.2g}" for path, value in worst.items())
-        report(f"\n  [{count} circuits for each path; largest difference: {figures}] ")
+        report(f"\n  {count} circuits for each path, largest difference:\n")
+        for path, value in worst.items():
+            report(f"    {path}: {value:.2g}\n")
+        report("  ")
 
 
 # ---------------------------------------------------------------- 1. every path
@@ -180,6 +204,174 @@ class BiggerStates(unittest.TestCase):
         report(f"[largest difference {worst:.2g}] ")
 
 
+# ---------------------------------------------------------------- 4. race conditions
+
+class NoRaces(unittest.TestCase):
+    def test_100_runs_are_identical(self):
+        """One 20-qubit circuit, 100 times with all cores, byte for byte."""
+        gates = [("h", q) for q in range(20)]
+        gates += random_gates(random.Random(SEED + 2), 20, 100)
+        outputs = {hashlib.sha256(run_state(20, gates, ["--threads", str(CORES)]))
+                   .hexdigest() for _ in range(100)}
+        self.assertEqual(len(outputs), 1)
+        # The pieces do not change the arithmetic, so one thread gives it too.
+        alone = run_state(20, gates, ["--threads", "1"])
+        self.assertEqual(outputs, {hashlib.sha256(alone).hexdigest()})
+        report(f"[{CORES} threads] ")
+
+
+# ---------------------------------------------------------------- 5. leftovers
+
+class NoLeftovers(unittest.TestCase):
+    """After qsim ends, in any way, no process or thread of it is alive."""
+
+    def setUp(self):
+        # A copy with a name of its own: a qsim that someone else is running
+        # cannot be mistaken for ours.
+        # Delete the last copy first: for some milliseconds after any program
+        # with many threads has ended, the kernel refuses to overwrite its file.
+        self.qsim = WORK / "leftover-check"
+        self.qsim.unlink(missing_ok=True)
+        shutil.copy(QSIM, self.qsim)
+        self.circuit = WORK / "long.txt"
+        self.circuit.write_text("qubits 24\n" + "h 0\nh 23\n" * 5000)
+
+    def alive(self):
+        """The processes that have a thread with the name of our copy."""
+        found = set()
+        for name in Path("/proc").glob("[0-9]*/task/*/comm"):
+            try:
+                if name.read_text().strip() == self.qsim.name:
+                    found.add(name.parts[2])
+            except OSError:          # it has just ended
+                pass
+        return sorted(found)
+
+    def start(self, *args):
+        """Start qsim and wait until all its threads are there."""
+        process = subprocess.Popen([self.qsim, *args], stdout=subprocess.DEVNULL)
+        tasks = Path(f"/proc/{process.pid}/task")
+        deadline = time.time() + 10
+        while len(list(tasks.iterdir())) < CORES and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(list(tasks.iterdir())), CORES)
+        self.assertEqual(self.alive(), [str(process.pid)])
+        return process
+
+    def test_normal_run(self):
+        short = WORK / "short.txt"
+        short.write_text("qubits 20\n" + "h 0\nh 19\n" * 20)
+        result = subprocess.run([self.qsim, short, WORK / "out.bin"])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.alive(), [])
+
+    def test_bad_input(self):
+        bad = WORK / "bad.txt"
+        bad.write_text("qubits 20\nh 0\nh 20\n")
+        result = subprocess.run([self.qsim, bad], capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.alive(), [])
+
+    def test_error_while_workers_exist(self):
+        """The output fails after the gates, when the workers are waiting."""
+        short = WORK / "short.txt"
+        short.write_text("qubits 20\n" + "h 0\nh 19\n" * 20)
+        result = subprocess.run([self.qsim, short, "/dev/full"], capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"cannot write", result.stderr)
+        self.assertEqual(self.alive(), [])
+
+    def test_interrupted(self):
+        """Ctrl+C sends SIGINT; also try SIGTERM and SIGKILL."""
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(signal=number.name):
+                process = self.start(self.circuit, "--bench")
+                process.send_signal(number)
+                self.assertEqual(process.wait(timeout=5), -number)
+                self.assertEqual(self.alive(), [])
+
+
+# ---------------------------------------------------------------- 6. bad options
+
+class BadOptions(unittest.TestCase):
+    def test_threads(self):
+        circuit = WORK / "small.txt"
+        circuit.write_text("qubits 2\nh 0\n")
+        for command in ([circuit], ["--grover", "3", "1"]):
+            for value in (["0"], ["65"], ["x"], [], ["-1"], ["2x"], [""],
+                          [str(2**64 + 1)], ["--scalar"]):
+                with self.subTest(command=command, value=value):
+                    result = subprocess.run([QSIM, *command, "--threads", *value],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, "qsim: --threads needs a whole "
+                                                    "number from 1 to 64\n")
+
+    def test_good_options(self):
+        """Options may stand anywhere, and the limits themselves are fine."""
+        circuit = WORK / "small.txt"
+        circuit.write_text("qubits 2\nh 0\ncx 0 1\n")
+        expected = subprocess.run([QSIM, circuit], capture_output=True).stdout
+        self.assertEqual(expected.count(b"\n"), 2)
+        for args in (["--threads", "1", circuit], [circuit, "--threads", "64"],
+                     ["--scalar", circuit, "--threads", "2"]):
+            result = subprocess.run([QSIM, *args], capture_output=True)
+            self.assertEqual((result.returncode, result.stdout), (0, expected))
+
+    def test_bench(self):
+        """--bench prints one number, and takes no output file or search."""
+        circuit = WORK / "small.txt"
+        circuit.write_text("qubits 2\nh 0\n")
+        result = subprocess.run([QSIM, circuit, "--bench"], capture_output=True, text=True)
+        self.assertRegex(result.stdout, r"\A\d+\.\d{3}\n\Z")
+        for args in ([circuit, WORK / "out", "--bench"], ["--grover", "3", "1", "--bench"]):
+            result = subprocess.run([QSIM, *args], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("usage", result.stderr)
+
+
+# ---------------------------------------------------------------- 7. test the tests
+
+class BrokenCopies(unittest.TestCase):
+    """Break the AVX2 version of H for qubit 1 only. The tests must notice."""
+
+    LINE = "KERNEL kernel_h1,    H_INSIDE 0x4E\n"
+
+    def run_suite_on_copy(self, new):
+        """Returns (exit code, output) of the first two groups on a copy."""
+        source = (ROOT / "qsim.asm").read_text()
+        self.assertEqual(source.count(self.LINE), 1)
+        with tempfile.TemporaryDirectory(prefix="broken-", dir=BUILD) as folder:
+            copy = Path(folder) / "copy.asm"
+            copy.write_text(source.replace(self.LINE, new))
+            result = subprocess.run(
+                [sys.executable, __file__, "EveryPath", "EveryPosition"],
+                env={**os.environ, "QSIM_SOURCE": str(copy)},
+                capture_output=True, text=True)
+        self.assertFalse(Path(folder).exists())
+        # An ERROR would mean the run itself went wrong, which proves nothing.
+        self.assertNotRegex(result.stderr, r"(?m)^ERROR: ")
+        return result.returncode, result.stderr
+
+    def test_unchanged_copy_passes(self):
+        code, output = self.run_suite_on_copy(self.LINE)
+        self.assertEqual(code, 0, output[-2000:])
+
+    def test_broken_h_on_qubit_1_is_caught(self):
+        code, output = self.run_suite_on_copy(
+            self.LINE.replace("0x4E", "0xB1"))      # the order for qubit 0
+        self.assertNotEqual(code, 0)
+        failed = sorted(set(re.findall(r"^FAIL: (\w+)", output, re.M)))
+        self.assertIn("test_200_random_circuits", failed)
+        self.assertIn("test_h", failed)
+        # The scalar path has its own H, so it must not be the one that failed.
+        paths = set(re.findall(r"AssertionError: (.*) differs from Qiskit", output))
+        self.assertEqual(paths, {"AVX2, 1 thread"})
+        report(f"[caught by {', '.join(failed)}] ")
+
+
 if __name__ == "__main__":
-    groups = sys.argv[1:] or ["EveryPath", "EveryPosition", "BiggerStates"]
+    groups = sys.argv[1:] or ["EveryPath", "EveryPosition", "BiggerStates", "NoRaces",
+                              "NoLeftovers", "BadOptions", "BrokenCopies"]
     unittest.main(argv=[sys.argv[0], "-v", *groups])

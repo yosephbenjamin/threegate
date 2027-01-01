@@ -7,6 +7,9 @@
 ;   ./qsim circuit.txt --bench    print only the time the gates took, in ms
 ;   ./qsim --grover 5 19          search for 19 among 2^5 numbers, on screen
 ;   ./qsim --grover 5 19 --save out.txt    also save the circuit it runs
+; Two options work with all of these:
+;   --threads N    use N threads, 1 to 64 (normally one for each core)
+;   --scalar       use the simple code: no AVX2, no merging, one thread
 ;
 ; THE STATE
 ;   n qubits need N = 2^n complex numbers ("amplitudes"). Each one is two
@@ -43,13 +46,30 @@ SYS_CLOSE   equ 3
 SYS_MMAP    equ 9
 SYS_IOCTL   equ 16
 SYS_SLEEP   equ 35                  ; nanosleep
-SYS_EXIT    equ 60
+SYS_YIELD   equ 24                  ; sched_yield
+SYS_CLONE   equ 56
+SYS_FUTEX   equ 202
+SYS_AFFINITY equ 204                ; sched_getaffinity
 SYS_CLOCK   equ 228                 ; clock_gettime
+SYS_EXIT_GROUP equ 231              ; end every thread of this program
 SYS_RANDOM  equ 318                 ; getrandom
 
 EINTR       equ 4                   ; "interrupted, please try again"
 MAX_QUBITS  equ 28
 MAX_TEXT    equ 16*1024*1024        ; largest circuit file, in bytes
+MAX_THREADS equ 64
+CORE_BYTES  equ 1024                ; room for 8192 cores
+SPINS       equ 2000                ; how often to look before going to sleep
+; A new thread that shares everything with us: VM, FS, FILES, SIGHAND, THREAD
+; and SYSVSEM.
+CLONE_FLAGS equ 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000
+; Without --threads, a smaller state than this (in amplitudes) uses one thread.
+THREADED_FROM equ 1 << 18
+; Steps in the smallest piece of a job; a step handles 32 or 64 bytes. The
+; tests set it to 1 with a build flag, so that tiny states are shared too.
+%ifndef MIN_PIECE
+%define MIN_PIECE 256
+%endif
 OUTBUF_SIZE equ 65536
 NEWLINE     equ 10
 ESCAPE      equ 27                  ; starts a command to the terminal
@@ -96,10 +116,16 @@ section .text
 %endmacro
 
 ; ---------------------------------------------------------------------------
-section .bss align=32               ; memory that starts as zero
-mask_a:     resb 32                 ; masks for the AVX2 code, one register
-mask_b:     resb 32                 ; each; they must be aligned, so they
-mask_c:     resb 32                 ; come first
+section .bss align=64               ; memory that starts as zero
+; These come first because they must be aligned.
+mask_a:     resb 32                 ; masks for the AVX2 code, one register each
+mask_b:     resb 32
+mask_c:     resb 64
+; What the threads write to. Each has 64 bytes to itself, because cores pass
+; memory to each other in lines of 64 bytes.
+ticket:     resb 64                 ; see THREADS
+pieces_open: resb 64
+sleepers:   resb 64                 ; workers that have gone to sleep
 in_path:    resq 1                  ; address of the circuit file name
 out_path:   resq 1                  ; address of the output name, 0 if none
 num_qubits: resq 1                  ; 0 until a `qubits` line has been read
@@ -119,6 +145,10 @@ job_low:    resq 1
 job_high:   resq 1
 job_ones:   resq 1
 job_distance: resq 1
+job_steps:  resq 1
+job_piece:  resq 1                  ; steps in one piece
+num_threads: resq 1                 ; from --threads; 0 = one for each core
+has_workers: resq 1                 ; 1 = there are more threads than one
 started:    resq 1                  ; --bench: the clock before the first gate
 clock:      resq 2                  ; the kernel's answer: seconds, nanoseconds
 search_n:   resq 1                  ; --grover: number of search qubits, n
@@ -141,6 +171,8 @@ tof_b:      resq 1
 tof_c:      resq 1
 numbuf:     resb 32                 ; space to build one number as text
 outbuf:     resb OUTBUF_SIZE        ; text waiting to be written
+cores:      resb CORE_BYTES         ; one bit for each core we may use
+stacks:     resb MAX_THREADS * 4096 ; for the workers; the first is not used
 text:       resb MAX_TEXT + 1       ; the circuit file, plus one newline
 
 ; ---------------------------------------------------------------------------
@@ -183,6 +215,7 @@ str_grover: db "--grover", 0
 str_save:   db "--save", 0
 str_bench:  db "--bench", 0
 str_scalar: db "--scalar", 0
+str_threads: db "--threads", 0
 ; The best number of rounds for n = 0 to 10 (0 and 1 are not used).
 round_table: db 0, 0, 1, 2, 3, 4, 6, 8, 12, 17, 25
 
@@ -225,6 +258,7 @@ _start:
     mov r14d, 1                     ; pass 2: apply the gates
     call read_clock
     mov [started], rax
+    call start_workers
     call process_circuit
     cmp qword [is_bench], 0
     jne .bench
@@ -244,7 +278,7 @@ _start:
     call put_char
     call flush
 .exit:
-    mov eax, SYS_EXIT
+    mov eax, SYS_EXIT_GROUP
     xor edi, edi                    ; exit code 0
     syscall
 
@@ -268,6 +302,10 @@ take_options:
     lea rsi, [str_scalar]
     call same_text
     je .scalar
+    mov rdi, [r8-8]
+    lea rsi, [str_threads]
+    call same_text
+    je .threads
     mov rdi, [r8-8]                 ; not an option: keep it
     mov [r9], rdi
     add r9, 8
@@ -277,6 +315,18 @@ take_options:
     jmp .next
 .scalar:
     mov qword [is_scalar], 1
+    jmp .next
+.threads:
+    mov rdi, [r8]                   ; the number is the next argument
+    test rdi, rdi
+    jz err_threads                  ; there is none
+    add r8, 8
+    call read_arg
+    dec rax                         ; now 0 to 63 is right, so one check will do
+    cmp rax, MAX_THREADS - 1
+    ja err_threads
+    inc rax
+    mov [num_threads], rax
     jmp .next
 .done:
     mov qword [r9], 0               ; the list still ends with a 0
@@ -941,6 +991,11 @@ run_job:
     jz .counted
     shr rcx, 1
 .counted:
+    cmp qword [has_workers], 0
+    je .alone
+    cmp rcx, MIN_PIECE
+    ja share_job
+.alone:
     xor eax, eax
     ; fall through
 
@@ -1078,6 +1133,169 @@ KERNEL kernel_cx_10, REORDER 0xB4       ; control 1, target 0: (0, 1, 3, 2)
 KERNEL kernel_cx_01, REORDER 0x6C       ; control 0, target 1: (0, 3, 2, 1)
 
 ; ============================================================================
+; THREADS
+; ============================================================================
+; The main thread describes a job and cuts it into pieces. Then all threads,
+; the main one too, take pieces until there are none left. A fast core simply
+; comes back for the next piece sooner, so it never waits for a slow one.
+;
+; `ticket` holds two 32-bit numbers, which always change together:
+;   low half  = pieces that nobody has taken yet
+;   high half = number of the job, so that a sleeping worker sees a new one
+; `pieces_open` counts the pieces that are not finished. The main thread goes on
+; only when it is 0. So while a thread holds a piece, the job cannot change.
+
+; start_workers: start the extra threads, once. They run until the program
+; ends. SYS_EXIT_GROUP ends all threads at once, and so does a signal.
+;   rbx = how many are still to start
+start_workers:
+    cmp qword [is_fast], 0
+    je .none                        ; the scalar code uses one thread
+    mov rax, [num_threads]
+    test rax, rax
+    jnz .known                      ; --threads is always obeyed
+    cmp r13, THREADED_FROM
+    jb .none
+    ; No --threads: one for every core this process may use. The kernel fills
+    ; in one bit for each, and returns how many bytes it wrote.
+    mov eax, SYS_AFFINITY
+    xor edi, edi                    ; this process
+    mov esi, CORE_BYTES
+    lea rdx, [cores]
+    syscall
+    xor eax, eax
+    mov ecx, CORE_BYTES / 8
+.count:
+    popcnt rsi, [rdx+rcx*8-8]       ; how many bits are 1
+    add rax, rsi
+    dec ecx
+    jnz .count
+    mov ecx, MAX_THREADS
+    cmp rax, rcx
+    cmova rax, rcx
+.known:
+    cmp rax, 1
+    jbe .none                       ; 0 would mean that the question failed
+    push rbx
+    lea rbx, [rax-1]
+.start:
+    mov eax, SYS_CLONE
+    mov edi, CLONE_FLAGS
+    mov rsi, rbx
+    shl rsi, 12                     ; 4096 bytes of stack for each worker
+    lea rdx, [stacks]
+    add rsi, rdx                    ; a stack grows down, so this is its end
+    xor edx, edx
+    xor r10d, r10d
+    xor r8d, r8d
+    syscall
+    test rax, rax
+    jz worker                       ; 0: we are the new thread
+    js .enough                      ; the kernel refused: go on with fewer
+    mov qword [has_workers], 1
+    dec rbx
+    jnz .start
+.enough:
+    pop rbx
+.none:
+    ret
+
+; worker: what every extra thread does. It starts with a copy of the main
+; thread's registers, so r12 and r13 already hold the state and N.
+;   rbx = number of the last job we saw
+worker:
+    call take_pieces
+    mov ecx, SPINS
+.wait:                              ; the next job usually comes very soon
+    cmp dword [ticket], 0
+    jne worker
+    pause
+    dec ecx
+    jnz .wait
+    ; Nothing for a while: sleep until the job number changes. If it changes
+    ; between these lines, the kernel sees that and returns at once.
+    mov ebx, [ticket+4]
+    lock inc qword [sleepers]
+    cmp dword [ticket], 0
+    jne .awake
+    mov eax, SYS_FUTEX
+    lea rdi, [ticket+4]
+    mov esi, 128                    ; FUTEX_WAIT, only for this process
+    mov edx, ebx                    ; sleep only if it is still this number
+    xor r10d, r10d                  ; no time limit
+    syscall
+.awake:
+    lock dec qword [sleepers]
+    jmp worker
+
+; take_pieces: take pieces of the job and run them, until none are left.
+; cmpxchg writes the new ticket only if the ticket is still what we read, so two
+; threads can never take the same piece.
+take_pieces:
+    mov rax, [ticket]
+.try:
+    test eax, eax
+    jz .done
+    lea rdx, [rax-1]
+    lock cmpxchg [ticket], rdx      ; if it fails, rax = the ticket now
+    jne .try
+    dec eax                         ; the number of our piece
+    mov rdx, [job_piece]
+    imul rax, rdx                   ; its first step
+    mov rcx, [job_steps]
+    sub rcx, rax                    ; the last piece may be shorter
+    cmp rcx, rdx
+    cmova rcx, rdx
+    call run_steps
+    lock dec qword [pieces_open]
+    jmp take_pieces
+.done:
+    ret
+
+; share_job: run a job of rcx steps with all threads. A piece is 1/512 of the
+; job, but not less than MIN_PIECE steps: then taking it would cost too much.
+share_job:
+    mov [job_steps], rcx
+    mov rax, rcx
+    shr rcx, 9
+    mov edx, MIN_PIECE
+    cmp rcx, rdx
+    cmovb rcx, rdx
+    mov [job_piece], rcx
+    lea rax, [rax+rcx-1]
+    xor edx, edx
+    div rcx                         ; rax = number of pieces, rounded up
+    mov [pieces_open], rax
+    mov edx, [ticket+4]
+    inc edx
+    shl rdx, 32
+    or rax, rdx
+    xchg [ticket], rax              ; now the workers can see the job
+    cmp qword [sleepers], 0
+    je .work
+    mov eax, SYS_FUTEX
+    lea rdi, [ticket+4]
+    mov esi, 129                    ; FUTEX_WAKE, only for this process
+    mov edx, MAX_THREADS
+    syscall
+.work:
+    call take_pieces
+.again:
+    mov ecx, SPINS
+.wait:                              ; for the pieces that others still have
+    cmp qword [pieces_open], 0
+    je .done
+    pause
+    dec ecx
+    jnz .wait
+    mov eax, SYS_YIELD              ; perhaps a worker needs this core
+    syscall
+    jmp .again
+.done:
+    vzeroupper                      ; the masks were prepared in ymm registers
+    ret
+
+; ============================================================================
 ; GROVER'S SEARCH: THE COMMAND
 ; ============================================================================
 
@@ -1138,6 +1356,7 @@ grover:
     ; Pass 2: the same gates again, now applied to the state.
     call open_output                ; no path: the screen
     call alloc_state
+    call start_workers
     mov r14d, 1
     xor r15d, r15d
     call plan_picture
@@ -1154,7 +1373,7 @@ grover:
     call put_summary
     call flush
 
-    mov eax, SYS_EXIT
+    mov eax, SYS_EXIT_GROUP
     xor edi, edi
     syscall
 
@@ -1974,7 +2193,7 @@ die:
     lea rsi, [outbuf]
     mov rdx, [out_len]
     syscall
-    mov eax, SYS_EXIT
+    mov eax, SYS_EXIT_GROUP
     mov edi, 1
     syscall
 
@@ -1990,6 +2209,7 @@ FILE_ERROR err_grover,    "usage: qsim --grover n target [--save file]"
 FILE_ERROR err_search,    "the number of search qubits must be a whole number from 2 to 10"
 FILE_ERROR err_target,    "the target must be a whole number from 0 to 2^n - 1"
 FILE_ERROR err_random,    "cannot get random bytes from the kernel"
+FILE_ERROR err_threads,   "--threads needs a whole number from 1 to 64"
 LINE_ERROR err_gate,      "unknown gate (expected h, t, cx or qubits)"
 LINE_ERROR err_twice,     "'qubits' may appear only once"
 LINE_ERROR err_order,     "the 'qubits' line must come before any gate"

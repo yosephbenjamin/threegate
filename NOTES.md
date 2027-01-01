@@ -135,6 +135,8 @@ So about nine tenths of the time goes to numbers that should be zero.
 
 - **Set FTZ and DAZ at the start.** Two instructions, and by the measurement above the largest single gain
   for the search. It is not one of the steps in the brief, so it is left out.
+- **Choose the number of threads by the size of the state**, not only one or all. On this laptop four threads
+  run the n = 10 search in about 1000 ms (`--threads 4`), against 1850 for one and 2560 for 18.
 
 ## Decisions where the brief left room
 
@@ -177,3 +179,32 @@ timed next to the stage 2 version in the same minute.
   3-qubit circuit then fails. That test has to stay as it is, so those sizes stay scalar.
 - The CPU check covers `cpuid` (AVX2, AVX, OSXSAVE) and `xgetbv`. The build flag `NO_AVX2` is only for the
   tests: it makes the check say no, so that the fallback is tested too.
+
+- **Step 3, threads.** The workers start once, before the first gate. A 64-bit `ticket` holds the job number and
+  the pieces left, and a thread takes a piece with `cmpxchg`. Idle workers look for work about 2000 times,
+  then sleep on a futex. Every exit is `exit_group`, which ends all threads.
+- **The first version was slower than one thread in the search**: 4200 ms with 18 threads, 1850 with one and
+  590 to 1000 with four. It was not the handing out of work, because with normal numbers 18 threads kept up. It is
+  the laptop. With 8 copies of the one-thread program running side by side, each takes 3.3 times longer
+  on normal numbers and 3.7 times longer on the search. So beyond about four busy cores they all slow down,
+  and every gate has to wait for the slowest piece.
+- **The second version** makes the pieces fit the job (1/512 of it, at least 256 steps) and has the crossover.
+- **The crossover is 18 qubits**, measured with runs taking turns, normal numbers, median of 9, in ms:
+
+| qubits | 16 | 17 | 18 | 19 | 20 | 21 | 22 |
+|---|---|---|---|---|---|---|---|
+| 1 thread | 19.4 | 39.1 | 67.9 | 111.9 | 131.8 | 189.4 | 247.9 |
+| all 18 | 27.8 | 47.7 | 47.3 | 65.5 | 64.7 | 77.3 | 115.6 |
+
+  So without `--threads`, a state below 18 qubits uses one thread. That includes the n = 10 search, which has
+  17 qubits. An explicit `--threads N` is always obeyed.
+- `--scalar` always uses one thread, and so does a processor without AVX2.
+- The time to start the workers is inside what `--bench` measures.
+- **A test was wrong, not qsim**: overwriting the program file right after a run failed with "text file busy".
+  A plain Python program with 17 threads does the same for up to 90 ms, and no thread of qsim exists at that
+  moment. The test now makes a fresh file, and looks for threads by name, which is stricter.
+
+| after step 3 | Grover | random | large |
+|---|---|---|---|
+| stage 2 | 9968 | 2118 | 8064 |
+| now | 1852 | 581 | 2357 |
