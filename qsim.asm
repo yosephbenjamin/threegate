@@ -7,8 +7,9 @@
 ;   ./qsim circuit.txt --bench    print only the time the gates took, in ms
 ;   ./qsim --grover 5 19          search for 19 among 2^5 numbers, on screen
 ;   ./qsim --grover 5 19 --save out.txt    also save the circuit it runs
-; Two options work with all of these:
-;   --threads N    use N threads, 1 to 64 (normally one for each core)
+; Two options work with each of these:
+;   --threads N    use N threads, 1 to 64 (normally one for each core from
+;                  18 qubits up, and one thread below that)
 ;   --scalar       use the simple code: no AVX2, no merging, one thread
 ;
 ; THE STATE

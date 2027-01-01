@@ -25,7 +25,17 @@ test-big: qsim
 test-grover-big: qsim
 	$(PYTHON) tests/test_grover.py --big
 
-clean:
-	rm -rf build qsim tests/__pycache__
+# qsim against Qiskit Aer: 10 to 20 minutes. Keep the laptop plugged in and idle.
+bench: qsim bench/old/qsim
+	$(PYTHON) bench/bench.py
 
-.PHONY: size test test-big test-grover-big clean
+# The stage 2 version, for comparison.
+bench/old/qsim: bench/old/qsim.asm
+	@mkdir -p build
+	nasm -f elf64 -o build/old.o bench/old/qsim.asm
+	ld -static -z noseparate-code -o bench/old/qsim build/old.o
+
+clean:
+	rm -rf build qsim bench/old/qsim tests/__pycache__
+
+.PHONY: size test test-big test-grover-big bench clean

@@ -208,3 +208,24 @@ timed next to the stage 2 version in the same minute.
 |---|---|---|---|
 | stage 2 | 9968 | 2118 | 8064 |
 | now | 1852 | 581 | 2357 |
+- **Step 4, the benchmark**, ran in full. Raw times are in `bench/results.json`, the table in
+  `bench/results.txt`, and both are in `RESULTS-3.md`. All final states match Aer's.
+
+## Decisions about the benchmark
+
+- **Aer would have run nothing.** It drops gates that cannot change a result, so a circuit without any result
+  "took" 0.04 ms. The timed circuits therefore end with `save_amplitudes([0])`, the smallest result there is.
+  At 22 qubits that took as long as saving the whole state, so it adds nothing that shows.
+- **Aer's time** is `time_taken` of the experiment. Aer runs in a process that stays alive, so its warm-up
+  counts. The circuit goes straight to `run()`, without the transpiler.
+- **Aer's default gate fusion stays on.** Checked outside the benchmark, with one thread: without fusion the
+  search takes 56,700 ms instead of 10,800. For the 24-qubit circuit it hardly matters (6,900 against
+  7,070; all cores 2,800 against 3,300). So the default is not what makes Aer slower here.
+- **"All cores" means the default of each program.** For qsim that is one thread in the search, because of the
+  crossover. Forcing 18 threads there gives about 2,560 ms.
+- **The limit for the state check** is 1e-5, as in the tests, and 2e-4 for the search, which stage 2 already
+  used for whole searches. It was chosen before the first run. The largest difference was 2.3e-5.
+- **The order is shuffled in every round**, so no contender always follows the hottest one.
+- **The laptop was on battery** (43% at the start, 35% at the end), which may lower its speed, for both programs.
+- **The final frame in the README leaves out rows that are all alike**, because the full 34 lines and "under one
+  page" do not go together. The full frame is in `RESULTS-3.md`.
