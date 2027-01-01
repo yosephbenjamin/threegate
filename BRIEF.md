@@ -2,7 +2,7 @@
 
 ## Goal
 
-Build `qsim`, a state-vector quantum simulator written entirely in NASM for Linux x86-64. It uses no libc and no libraries, only raw syscalls. Stage 1 is done when its output matches Qiskit on every test below.
+Build `threegate`, a state-vector quantum simulator written entirely in NASM for Linux x86-64. It uses no libc and no libraries, only raw syscalls. Stage 1 is done when its output matches Qiskit on every test below.
 
 Correct first. Speed is stage 3.
 
@@ -18,8 +18,8 @@ Not in stage 1: AVX, threads, extra gates, measurement, noise, Grover's search, 
 
 ## Usage
 
-    ./qsim circuit.txt            # prints the non-zero amplitudes
-    ./qsim circuit.txt out.bin    # writes the full state to a file
+    ./threegate circuit.txt            # prints the non-zero amplitudes
+    ./threegate circuit.txt out.bin    # writes the full state to a file
 
 Circuit format, one instruction per line. Blank lines and lines starting with `#` are ignored.
 
@@ -44,10 +44,10 @@ Circuit format, one instruction per line. Blank lines and lines starting with `#
 
 ## Files
 
-    qsim.asm              the simulator
+    threegate.asm         the simulator
     Makefile              build, test, clean
     tests/reference.py    small NumPy simulator, written from the maths above
-    tests/test_qsim.py    all the tests
+    tests/test_threegate.py   all the tests
     circuits/             a few example circuits
     README.md             short: what it is, how to build it, how to run it
     NOTES.md              progress log, for picking up in a new session
@@ -81,7 +81,7 @@ Run everything with `make test`. Use a fixed random seed. Compare amplitudes dir
 
 - `make test` passes in full
 - `make test-big` passes
-- `file qsim` shows a statically linked binary, and the stripped size is reported (aim for under 8 KB)
+- `file threegate` shows a statically linked binary, and the stripped size is reported (aim for under 8 KB)
 - The real output of both test commands is printed in the session and saved in `RESULTS.md`
 - Everything is committed
 

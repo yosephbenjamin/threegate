@@ -4,9 +4,9 @@ Stages 1 and 2 are finished. Read `NOTES.md` first, then this file.
 
 ## Goal
 
-Make `qsim` fast, and measure it honestly against Qiskit Aer. Then finish the project so a stranger can build it and run it.
+Make `threegate` fast, and measure it honestly against Qiskit Aer. Then finish the project so a stranger can build it and run it.
 
-The number to beat: on my laptop, `./qsim --grover 10 700 | tail -8` took 9.8 seconds.
+The number to beat: on my laptop, `./threegate --grover 10 700 | tail -8` took 9.8 seconds.
 
 There is no speed target. The stage is done when the steps below are done, whatever the numbers turn out to be.
 
@@ -25,7 +25,7 @@ Still pure NASM: no libc, no libraries, raw syscalls only.
 ## Before changing any code
 
 1. Tag the current commit `stage-2`, and build a copy of that version in `bench/old/` for comparison. Don't commit the binary.
-2. Add `--bench`: `./qsim circuit.txt --bench` runs the circuit and prints only the time spent on gates, in milliseconds. Use `clock_gettime` with the monotonic clock. Leave out file reading, memory allocation and printing. Apply the same small change to the old copy so both are timed the same way.
+2. Add `--bench`: `./threegate circuit.txt --bench` runs the circuit and prints only the time spent on gates, in milliseconds. Use `clock_gettime` with the monotonic clock. Leave out file reading, memory allocation and printing. Apply the same small change to the old copy so both are timed the same way.
 3. Record the starting times.
 4. Find out where the time goes. Each amplitude update in the n = 10 search looks about three times slower than in the 28-qubit run from stage 1. Write the reason in `NOTES.md` if you can show it with a measurement. If you can't, say that.
 
@@ -41,7 +41,7 @@ Commit after each. Run the full tests and record the times every time.
 - The laptop has a mix of fast and slow cores, so hand out work in small pieces from a shared counter. Equal shares would leave everyone waiting for the slowest core.
 - Small states run faster on one thread. Measure where the crossover is and use that.
 - Default to the number of cores available to the process (`sched_getaffinity`).
-- No worker may be left running after `qsim` exits, including after an error or Ctrl+C.
+- No worker may be left running after `threegate` exits, including after an error or Ctrl+C.
 
 If a step makes things less than 10% faster on every benchmark, take it out and say so. Give each step two serious attempts at most.
 
@@ -58,7 +58,7 @@ Every stage 1 and stage 2 test must still pass, unchanged. Add these to `make te
 2. **Every qubit position:** H, every T run from 1 to 8, and CNOT with every control and target pair, on 1 to 8 qubits, for every path.
 3. **Bigger states:** 10 random circuits at 20 qubits, with fast and scalar output within 1e-5 of each other.
 4. **No race conditions:** one 20-qubit circuit run 100 times with all cores. Every output must be identical, byte for byte.
-5. **No leftovers:** after a normal run, a bad-input run and an interrupted run, no `qsim` process is still alive.
+5. **No leftovers:** after a normal run, a bad-input run and an interrupted run, no `threegate` process is still alive.
 6. **Bad options:** `--threads 0`, `--threads 65`, `--threads x`, and a missing number.
 7. **Test the tests:** in a temporary copy, break the AVX2 version of H for qubit 1 only, and confirm the suite fails.
 
@@ -72,9 +72,9 @@ Every stage 1 and stage 2 test must still pass, unchanged. Add these to `make te
 
 Five contenders:
 
-- `qsim` stage 2
-- `qsim` now, 1 thread
-- `qsim` now, all cores
+- `threegate` stage 2
+- `threegate` now, 1 thread
+- `threegate` now, all cores
 - Aer, 1 thread
 - Aer, all cores
 

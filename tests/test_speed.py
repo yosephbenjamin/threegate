@@ -7,7 +7,7 @@ Every path must give the same answer as Qiskit, whichever qubits the gates
 act on. Small states are normally too small to share between threads, so
 these tests use a build where the smallest piece of work is one step.
 
-The environment variable QSIM_SOURCE selects another source file for that
+The environment variable THREEGATE_SOURCE selects another source file for that
 build. The BrokenCopies tests use it to run this file on a broken simulator.
 """
 
@@ -28,8 +28,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
-QSIM = str(ROOT / "qsim")
-SOURCE = Path(os.environ.get("QSIM_SOURCE", ROOT / "qsim.asm"))
+THREEGATE = str(ROOT / "threegate")
+SOURCE = Path(os.environ.get("THREEGATE_SOURCE", ROOT / "threegate.asm"))
 CORES = len(os.sched_getaffinity(0))
 
 SEED = 20270103
@@ -74,12 +74,12 @@ def circuit_text(num_qubits, gates):
     return "\n".join(lines) + "\n"
 
 
-def run_state(num_qubits, gates, options, qsim=QSIM):
+def run_state(num_qubits, gates, options, threegate=THREEGATE):
     """Run a circuit with an output file and return the state it wrote."""
     circuit, out = WORK / "circuit.txt", WORK / "out.bin"
     circuit.write_text(circuit_text(num_qubits, gates))
     out.unlink(missing_ok=True)
-    result = subprocess.run([qsim, circuit, out, *options],
+    result = subprocess.run([threegate, circuit, out, *options],
                             capture_output=True, text=True)
     if result.returncode != 0 or result.stderr:
         raise AssertionError(f"exit code {result.returncode}: {result.stderr}")
@@ -223,16 +223,16 @@ class NoRaces(unittest.TestCase):
 # ---------------------------------------------------------------- 5. leftovers
 
 class NoLeftovers(unittest.TestCase):
-    """After qsim ends, in any way, no process or thread of it is alive."""
+    """After threegate ends, in any way, no process or thread of it is alive."""
 
     def setUp(self):
-        # A copy with a name of its own: a qsim that someone else is running
+        # A copy with a name of its own: a threegate that someone else is running
         # cannot be mistaken for ours.
         # Delete the last copy first: for some milliseconds after any program
         # with many threads has ended, the kernel refuses to overwrite its file.
-        self.qsim = WORK / "leftover-check"
-        self.qsim.unlink(missing_ok=True)
-        shutil.copy(QSIM, self.qsim)
+        self.threegate = WORK / "leftover-check"
+        self.threegate.unlink(missing_ok=True)
+        shutil.copy(THREEGATE, self.threegate)
         self.circuit = WORK / "long.txt"
         self.circuit.write_text("qubits 24\n" + "h 0\nh 23\n" * 5000)
 
@@ -241,15 +241,15 @@ class NoLeftovers(unittest.TestCase):
         found = set()
         for name in Path("/proc").glob("[0-9]*/task/*/comm"):
             try:
-                if name.read_text().strip() == self.qsim.name:
+                if name.read_text().strip() == self.threegate.name:
                     found.add(name.parts[2])
             except OSError:          # it has just ended
                 pass
         return sorted(found)
 
     def start(self, *args):
-        """Start qsim and wait until all its threads are there."""
-        process = subprocess.Popen([self.qsim, *args], stdout=subprocess.DEVNULL)
+        """Start threegate and wait until all its threads are there."""
+        process = subprocess.Popen([self.threegate, *args], stdout=subprocess.DEVNULL)
         tasks = Path(f"/proc/{process.pid}/task")
         deadline = time.time() + 10
         while len(list(tasks.iterdir())) < CORES and time.time() < deadline:
@@ -261,14 +261,14 @@ class NoLeftovers(unittest.TestCase):
     def test_normal_run(self):
         short = WORK / "short.txt"
         short.write_text("qubits 20\n" + "h 0\nh 19\n" * 20)
-        result = subprocess.run([self.qsim, short, WORK / "out.bin"])
+        result = subprocess.run([self.threegate, short, WORK / "out.bin"])
         self.assertEqual(result.returncode, 0)
         self.assertEqual(self.alive(), [])
 
     def test_bad_input(self):
         bad = WORK / "bad.txt"
         bad.write_text("qubits 20\nh 0\nh 20\n")
-        result = subprocess.run([self.qsim, bad], capture_output=True)
+        result = subprocess.run([self.threegate, bad], capture_output=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.alive(), [])
 
@@ -276,7 +276,7 @@ class NoLeftovers(unittest.TestCase):
         """The output fails after the gates, when the workers are waiting."""
         short = WORK / "short.txt"
         short.write_text("qubits 20\n" + "h 0\nh 19\n" * 20)
-        result = subprocess.run([self.qsim, short, "/dev/full"], capture_output=True)
+        result = subprocess.run([self.threegate, short, "/dev/full"], capture_output=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn(b"cannot write", result.stderr)
         self.assertEqual(self.alive(), [])
@@ -301,32 +301,32 @@ class BadOptions(unittest.TestCase):
             for value in (["0"], ["65"], ["x"], [], ["-1"], ["2x"], [""],
                           [str(2**64 + 1)], ["--scalar"]):
                 with self.subTest(command=command, value=value):
-                    result = subprocess.run([QSIM, *command, "--threads", *value],
+                    result = subprocess.run([THREEGATE, *command, "--threads", *value],
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, "")
-                    self.assertEqual(result.stderr, "qsim: --threads needs a whole "
+                    self.assertEqual(result.stderr, "threegate: --threads needs a whole "
                                                     "number from 1 to 64\n")
 
     def test_good_options(self):
         """Options may stand anywhere, and the limits themselves are fine."""
         circuit = WORK / "small.txt"
         circuit.write_text("qubits 2\nh 0\ncx 0 1\n")
-        expected = subprocess.run([QSIM, circuit], capture_output=True).stdout
+        expected = subprocess.run([THREEGATE, circuit], capture_output=True).stdout
         self.assertEqual(expected.count(b"\n"), 2)
         for args in (["--threads", "1", circuit], [circuit, "--threads", "64"],
                      ["--scalar", circuit, "--threads", "2"]):
-            result = subprocess.run([QSIM, *args], capture_output=True)
+            result = subprocess.run([THREEGATE, *args], capture_output=True)
             self.assertEqual((result.returncode, result.stdout), (0, expected))
 
     def test_bench(self):
         """--bench prints one number, and takes no output file or search."""
         circuit = WORK / "small.txt"
         circuit.write_text("qubits 2\nh 0\n")
-        result = subprocess.run([QSIM, circuit, "--bench"], capture_output=True, text=True)
+        result = subprocess.run([THREEGATE, circuit, "--bench"], capture_output=True, text=True)
         self.assertRegex(result.stdout, r"\A\d+\.\d{3}\n\Z")
         for args in ([circuit, WORK / "out", "--bench"], ["--grover", "3", "1", "--bench"]):
-            result = subprocess.run([QSIM, *args], capture_output=True, text=True)
+            result = subprocess.run([THREEGATE, *args], capture_output=True, text=True)
             self.assertEqual(result.returncode, 1)
             self.assertIn("usage", result.stderr)
 
@@ -340,14 +340,14 @@ class BrokenCopies(unittest.TestCase):
 
     def run_suite_on_copy(self, new):
         """Returns (exit code, output) of the first two groups on a copy."""
-        source = (ROOT / "qsim.asm").read_text()
+        source = (ROOT / "threegate.asm").read_text()
         self.assertEqual(source.count(self.LINE), 1)
         with tempfile.TemporaryDirectory(prefix="broken-", dir=BUILD) as folder:
             copy = Path(folder) / "copy.asm"
             copy.write_text(source.replace(self.LINE, new))
             result = subprocess.run(
                 [sys.executable, __file__, "EveryPath", "EveryPosition"],
-                env={**os.environ, "QSIM_SOURCE": str(copy)},
+                env={**os.environ, "THREEGATE_SOURCE": str(copy)},
                 capture_output=True, text=True)
         self.assertFalse(Path(folder).exists())
         # An ERROR would mean the run itself went wrong, which proves nothing.

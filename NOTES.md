@@ -52,7 +52,7 @@
 ## Checks before starting
 
 - A throwaway NumPy script confirmed the K table and every chance in the brief, and that the gate
-  recipe gives the right answer when run through the stage 1 `qsim`.
+  recipe gives the right answer when run through the stage 1 `threegate`.
 - Float32 drift was measured, not guessed: at n = 10 (28,360 to 31,360 gates) the chance ends about
   5e-5 below the formula. The limit is 1e-3, so the stage 1 gates stay as they are.
 
@@ -200,8 +200,8 @@ timed next to the stage 2 version in the same minute.
   17 qubits. An explicit `--threads N` is always obeyed.
 - `--scalar` always uses one thread, and so does a processor without AVX2.
 - The time to start the workers is inside what `--bench` measures.
-- **A test was wrong, not qsim**: overwriting the program file right after a run failed with "text file busy".
-  A plain Python program with 17 threads does the same for up to 90 ms, and no thread of qsim exists at that
+- **A test was wrong, not threegate**: overwriting the program file right after a run failed with "text file busy".
+  A plain Python program with 17 threads does the same for up to 90 ms, and no thread of threegate exists at that
   moment. The test now makes a fresh file, and looks for threads by name, which is stricter.
 
 | after step 3 | Grover | random | large |
@@ -221,7 +221,7 @@ timed next to the stage 2 version in the same minute.
 - **Aer's default gate fusion stays on.** Checked outside the benchmark, with one thread: without fusion the
   search takes 56,700 ms instead of 10,800. For the 24-qubit circuit it hardly matters (6,900 against
   7,070; all cores 2,800 against 3,300). So the default is not what makes Aer slower here.
-- **"All cores" means the default of each program.** For qsim that is one thread in the search, because of the
+- **"All cores" means the default of each program.** For threegate that is one thread in the search, because of the
   crossover. Forcing 18 threads there gives about 2,560 ms.
 - **The limit for the state check** is 1e-5, as in the tests, and 2e-4 for the search, which stage 2 already
   used for whole searches. It was chosen before the first run. The largest difference was 2.3e-5.
@@ -231,3 +231,22 @@ timed next to the stage 2 version in the same minute.
   page" do not go together. The full frame is in `RESULTS-3.md`.
 - **Step 5 done**: the README, and `RESULTS-3.md` from a clean build. All tests pass.
 - **Stage 3 is complete, and the project is finished.**
+
+# Final polish
+
+## Plan
+
+1. Rename qsim to threegate. Test, commit.
+2. Flush to zero and denormals are zero, on every thread and in every current code path. Test, commit.
+3. Measure the thread crossover again, and change the default if it has moved. Commit.
+4. Check whether denormals slow Aer down in the search. Commit.
+5. `make bench` in full, the chart, the README, RESULTS-4.md and the final runs. Commit, then stop.
+
+## The new name
+
+- The program, its source, the tests, the docs and the three briefs now say threegate. Commands in the briefs work
+  as written again.
+- **Left alone**: the folder name, `RESULTS.md`, `RESULTS-2.md` and `RESULTS-3.md`, and the stage 2 copy
+  `bench/old/qsim.asm`, which was to stay unchanged. So the comparison binary is still `bench/old/qsim`, and in
+  the benchmark it is called "threegate stage 2": the same program, under its old name.
+- The environment variables of the tests changed with it: `THREEGATE` and `THREEGATE_SOURCE`.

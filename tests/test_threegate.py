@@ -1,10 +1,10 @@
-"""All the tests for qsim.
+"""All the tests for threegate.
 
-    python tests/test_qsim.py                  everything except the big run
-    python tests/test_qsim.py --big            only the 28-qubit run
-    python tests/test_qsim.py ClassName        one group of tests
+    python tests/test_threegate.py                  everything except the big run
+    python tests/test_threegate.py --big            only the 28-qubit run
+    python tests/test_threegate.py ClassName        one group of tests
 
-The environment variable QSIM selects another binary to test. The
+The environment variable THREEGATE selects another binary to test. The
 BrokenCopies tests use it to run this same file on broken simulators.
 """
 
@@ -25,7 +25,7 @@ from reference import simulate
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
-QSIM = os.environ.get("QSIM", str(ROOT / "qsim"))
+THREEGATE = os.environ.get("THREEGATE", str(ROOT / "threegate"))
 
 SEED = 20270101
 TOLERANCE = 1e-5              # largest allowed |difference| of an amplitude
@@ -56,16 +56,16 @@ def circuit_text(num_qubits, gates):
     return "\n".join(lines) + "\n"
 
 
-def run_qsim(*args):
-    return subprocess.run([QSIM, *map(str, args)], capture_output=True, text=True)
+def run_threegate(*args):
+    return subprocess.run([THREEGATE, *map(str, args)], capture_output=True, text=True)
 
 
-def qsim_state(num_qubits, gates):
-    """Run qsim with an output file and return the state it wrote."""
+def threegate_state(num_qubits, gates):
+    """Run threegate with an output file and return the state it wrote."""
     circuit, out = WORK / "circuit.txt", WORK / "out.bin"
     circuit.write_text(circuit_text(num_qubits, gates))
     out.unlink(missing_ok=True)
-    result = run_qsim(circuit, out)
+    result = run_threegate(circuit, out)
     if result.returncode != 0:
         raise AssertionError(f"exit code {result.returncode}: {result.stderr}")
     state = np.fromfile(out, dtype="<c8")
@@ -97,8 +97,8 @@ class StateTest(unittest.TestCase):
         return difference
 
     def check(self, num_qubits, gates):
-        """Compare qsim with the reference and with Qiskit."""
-        state = qsim_state(num_qubits, gates)
+        """Compare threegate with the reference and with Qiskit."""
+        state = threegate_state(num_qubits, gates)
         try:
             a = self.assert_close(state, simulate(num_qubits, gates), "reference.py")
             b = self.assert_close(state, qiskit_state(num_qubits, gates), "Qiskit")
@@ -171,7 +171,7 @@ class KnownAnswers(StateTest):
 
     def test_t_eight_times(self):
         for q in range(3):
-            before = qsim_state(3, preparation(3))
+            before = threegate_state(3, preparation(3))
             after, _ = self.check(3, preparation(3) + [("t", q)] * 8)
             self.assert_close(after, before, "the state before the T gates")
 
@@ -184,11 +184,11 @@ class KnownAnswers(StateTest):
     def test_printed_output(self):
         """The printed amplitudes are exactly the non-zero ones in the file."""
         gates = preparation(5) + [("cx", 0, 3), ("h", 2), ("cx", 4, 1)]
-        # 12 qubits print about 180 KB, more than qsim's 64 KiB buffer.
+        # 12 qubits print about 180 KB, more than threegate's 64 KiB buffer.
         many = [("h", q) for q in range(12)] + [("t", 3), ("t", 7), ("h", 3)]
         for n, gates in [(1, []), (2, [("h", 0), ("cx", 0, 1)]), (5, gates), (12, many)]:
-            state = qsim_state(n, gates)
-            result = run_qsim(WORK / "circuit.txt")
+            state = threegate_state(n, gates)
+            result = run_threegate(WORK / "circuit.txt")
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             printed = {}
             for line in result.stdout.splitlines():
@@ -233,10 +233,10 @@ class RandomCircuits(StateTest):
 
 class BadInput(unittest.TestCase):
     def assert_error(self, *args, message):
-        result = run_qsim(*args)
+        result = run_threegate(*args)
         self.assertEqual(result.returncode, 1, result)  # a crash is negative
         self.assertEqual(result.stdout, "")
-        self.assertRegex(result.stderr, r"\Aqsim: [^\n]+\n\Z")
+        self.assertRegex(result.stderr, r"\Athreegate: [^\n]+\n\Z")
         self.assertIn(message, result.stderr)
 
     def test_bad_circuits(self):
@@ -294,7 +294,7 @@ class BadInput(unittest.TestCase):
         """Comments, blank lines, tabs, CR and a missing last newline are fine."""
         path = WORK / "odd.txt"
         path.write_bytes(b"# c\n\n  \t\n  # c\nqubits\t2\r\n h  0 \r\ncx 0\t1")
-        result = run_qsim(path)
+        result = run_threegate(path)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([line[:4] for line in result.stdout.splitlines()],
                          ["|00>", "|11>"])
@@ -307,7 +307,7 @@ class BrokenCopies(unittest.TestCase):
 
     def run_suite_on_copy(self, old, new):
         """Build a copy with `old` replaced by `new`; run the other tests on it."""
-        source = (ROOT / "qsim.asm").read_text()
+        source = (ROOT / "threegate.asm").read_text()
         self.assertEqual(source.count(old), 1, f"{old!r} must appear exactly once")
         with tempfile.TemporaryDirectory(prefix="broken-", dir=BUILD) as folder:
             folder = Path(folder)
@@ -319,7 +319,7 @@ class BrokenCopies(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, __file__, "SingleGates", "KnownAnswers",
                  "RandomCircuits", "BadInput"],
-                env={**os.environ, "QSIM": str(folder / "copy")},
+                env={**os.environ, "THREEGATE": str(folder / "copy")},
                 capture_output=True, text=True)
         self.assertFalse(folder.exists())
         failed = sorted(set(re.findall(r"^FAIL: (\w+)", result.stderr, re.M)))
@@ -368,8 +368,8 @@ class BigRun(unittest.TestCase):
         circuit.write_text(circuit_text(n, [("h", q) for q in range(n)]))
         try:
             start = time.time()
-            result = run_qsim(circuit, out)
-            report(f"  qsim took {time.time() - start:.1f} s\n")
+            result = run_threegate(circuit, out)
+            report(f"  threegate took {time.time() - start:.1f} s\n")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(out.stat().st_size, size)
 

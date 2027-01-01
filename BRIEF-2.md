@@ -1,10 +1,10 @@
 # Quantum simulator in pure x86-64 assembly: stage 2
 
-Stage 1 is finished: `qsim` runs H, T and CNOT and matches Qiskit. Read `NOTES.md` first, then this file.
+Stage 1 is finished: `threegate` runs H, T and CNOT and matches Qiskit. Read `NOTES.md` first, then this file.
 
 ## Goal
 
-Run Grover's search inside `qsim` and show it happening in the terminal. Someone with no physics should see one bar grow until it towers over the rest.
+Run Grover's search inside `threegate` and show it happening in the terminal. Someone with no physics should see one bar grow until it towers over the rest.
 
 The point of the project is that the whole search uses only the three gates we have. Don't add any gate to the simulator.
 
@@ -20,8 +20,8 @@ Not in stage 2: AVX, threads, other algorithms, other oracles, or a graphical in
 
 ## Usage
 
-    ./qsim --grover 5 19                  # 5 search qubits, looking for 19
-    ./qsim --grover 5 19 --save out.txt   # also write the circuit in the stage 1 format
+    ./threegate --grover 5 19                  # 5 search qubits, looking for 19
+    ./threegate --grover 5 19 --save out.txt   # also write the circuit in the stage 1 format
 
 - The first number, n, is 2 to 10. The second, the target, is 0 to 2^n − 1.
 - Anything else prints one clear line to stderr and exits with code 1.
@@ -88,7 +88,7 @@ One frame before the first round, and one after each round:
 Add these to `make test`. All stage 1 tests must still pass, unchanged.
 
 1. **Right curve:** for every n from 2 to 8, and for targets 0, 2^n − 1 and two others (every target when n ≤ 4), the chance of the target after each round is within 5e-4 of the formula.
-2. **Qiskit agrees:** for n from 2 to 6, save the circuit, run it through Qiskit's `Statevector`, and compare the full final state with `./qsim` running the same saved file. Allow 2e-4 per amplitude. Also check that Qiskit's chance for the target matches the one `--grover` prints.
+2. **Qiskit agrees:** for n from 2 to 6, save the circuit, run it through Qiskit's `Statevector`, and compare the full final state with `./threegate` running the same saved file. Allow 2e-4 per amplitude. Also check that Qiskit's chance for the target matches the one `--grover` prints.
 3. **Only three gates:** the saved file contains nothing but `qubits`, `h`, `t` and `cx` lines.
 4. **Helpers are clean:** at the end, the total probability of any helper qubit being 1 is below 1e-6.
 5. **Real randomness:** 300 runs with n = 3. The target should come up between 260 and 299 times. If it comes up 300 times, treat that as a failure and investigate.
@@ -111,7 +111,7 @@ Add `make test-grover-big` for n = 10. The final chance must be within 1e-3 of t
 
 - `make test`, `make test-big` and `make test-grover-big` all pass
 - The stripped size is reported (aim for under 8 KB)
-- The real test output and the full text of one `./qsim --grover 5 19` run are printed in the session and saved in `RESULTS-2.md`
+- The real test output and the full text of one `./threegate --grover 5 19` run are printed in the session and saved in `RESULTS-2.md`
 - `README.md` shows the Grover command near the top
 - Everything is committed
 

@@ -1,10 +1,10 @@
-"""The tests for `qsim --grover` (stage 2).
+"""The tests for `threegate --grover` (stage 2).
 
     python tests/test_grover.py                everything except n = 10
     python tests/test_grover.py --big          only n = 10
     python tests/test_grover.py ClassName      one group of tests
 
-The environment variable QSIM selects another binary to test. The
+The environment variable THREEGATE selects another binary to test. The
 BrokenCopies test uses it to run this same file on a broken simulator.
 """
 
@@ -28,7 +28,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
-QSIM = os.environ.get("QSIM", str(ROOT / "qsim"))
+THREEGATE = os.environ.get("THREEGATE", str(ROOT / "threegate"))
 
 
 # ---------------------------------------------------------------- helpers
@@ -49,13 +49,13 @@ def tearDownModule():
     shutil.rmtree(WORK)
 
 
-def run(*args, qsim=None):
-    return subprocess.run([qsim or QSIM, *map(str, args)],
+def run(*args, threegate=None):
+    return subprocess.run([threegate or THREEGATE, *map(str, args)],
                           capture_output=True, text=True)
 
 
-def run_ok(*args, qsim=None):
-    result = run(*args, qsim=qsim)
+def run_ok(*args, threegate=None):
+    result = run(*args, threegate=threegate)
     if result.returncode != 0 or result.stderr:
         raise AssertionError(f"{args}: exit code {result.returncode}: {result.stderr}")
     return result.stdout
@@ -88,7 +88,7 @@ def qiskit_circuit(num_qubits, gates):
 @contextlib.contextmanager
 def changed_copy(old, new):
     """Build a temporary simulator with `old` replaced by `new` in its source."""
-    source = (ROOT / "qsim.asm").read_text()
+    source = (ROOT / "threegate.asm").read_text()
     if source.count(old) != 1:
         raise AssertionError(f"{old!r} must appear exactly once")
     with tempfile.TemporaryDirectory(prefix="copy-", dir=BUILD) as name:
@@ -119,7 +119,7 @@ class BuildingBlocks(unittest.TestCase):
         code = "\ngrover_circuit:\n" + calls + "\n    ret\n"
         path = WORK / "block.txt"
         with changed_copy("\ngrover_circuit:\n", code) as copy:
-            run_ok("--grover", n, target, "--save", path, qsim=copy)
+            run_ok("--grover", n, target, "--save", path, threegate=copy)
         num_qubits, gates = read_circuit(path)
         ideal = QuantumCircuit(num_qubits)
         build_ideal(ideal)
@@ -186,7 +186,7 @@ def save(n, target):
 
 
 def state_of(num_qubits, gates):
-    """The final state of a circuit, from the stage 1 mode of qsim."""
+    """The final state of a circuit, from the stage 1 mode of threegate."""
     circuit, out = WORK / "circuit.txt", WORK / "out.bin"
     lines = [" ".join(map(str, gate)) + "\n" for gate in gates]
     circuit.write_text(f"qubits {num_qubits}\n" + "".join(lines))
@@ -347,11 +347,11 @@ class SavedCircuit(unittest.TestCase):
 # ---------------------------------------------------------------- the terminal
 
 def run_in_terminal(rows, columns, *args):
-    """Run qsim in a pretend terminal. Returns (output, seconds)."""
+    """Run threegate in a pretend terminal. Returns (output, seconds)."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("4H", rows, columns, 0, 0))
     start = time.time()
-    process = subprocess.Popen([QSIM, *map(str, args)], stdout=slave)
+    process = subprocess.Popen([THREEGATE, *map(str, args)], stdout=slave)
     os.close(slave)
     output = b""
     with contextlib.suppress(OSError):  # Linux reports the end as an error
@@ -433,7 +433,7 @@ class BadInput(unittest.TestCase):
         result = run(*args)
         self.assertEqual(result.returncode, 1, result)  # a crash is negative
         self.assertEqual(result.stdout, "")
-        self.assertRegex(result.stderr, r"\Aqsim: [^\n]+\n\Z")
+        self.assertRegex(result.stderr, r"\Athreegate: [^\n]+\n\Z")
         self.assertIn(message, result.stderr)
 
     def test_bad_arguments(self):
@@ -476,7 +476,7 @@ class BrokenCopies(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, __file__, "RightCurve", "AgainstQiskit",
                  "SavedCircuit", "Randomness", "BadInput"],
-                env={**os.environ, "QSIM": str(copy)},
+                env={**os.environ, "THREEGATE": str(copy)},
                 capture_output=True, text=True)
         # An ERROR would mean the run itself went wrong, which proves nothing.
         errors = re.findall(r"^ERROR: .*", result.stderr, re.M)

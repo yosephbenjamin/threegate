@@ -1,11 +1,11 @@
-# qsim
+# threegate
 
-qsim simulates a small quantum computer, of up to 28 qubits, on an ordinary Linux computer. It is written entirely
+threegate simulates a small quantum computer, of up to 28 qubits, on an ordinary Linux computer. It is written entirely
 in x86-64 assembly, with no libraries, and knows three gates: H, T and CNOT.
 
 ## Watch it search
 
-    ./qsim --grover 5 19
+    ./threegate --grover 5 19
 
 This runs Grover's search for the number 19 among 0 to 31, and draws how likely each number is after every
 round. All start equal. This is the last frame, without the rows that look the same:
@@ -25,28 +25,28 @@ round. All start equal. This is the last frame, without the rows that look the s
 You need 64-bit Linux, `make`, `nasm` and `ld`.
 
     make
-    ./qsim circuits/bell.txt             # run a circuit file and print the result
-    ./qsim circuits/bell.txt out.bin     # or save it, as pairs of 32-bit floats
-    ./qsim --grover 10 700 --threads 4   # choose the number of threads
+    ./threegate circuits/bell.txt             # run a circuit file and print the result
+    ./threegate circuits/bell.txt out.bin     # or save it, as pairs of 32-bit floats
+    ./threegate --grover 10 700 --threads 4   # choose the number of threads
 
-The files in `circuits/` show the format. `make test` checks qsim against Qiskit, and needs Python with NumPy
+The files in `circuits/` show the format. `make test` checks threegate against Qiskit, and needs Python with NumPy
 and Qiskit in `.venv`.
 
 ## How fast it is
 
-![Time for three circuits in qsim and in Qiskit Aer](bench/chart.png)
+![Time for three circuits in threegate and in Qiskit Aer](bench/chart.png)
 
-qsim won all three circuits on my laptop, by about 5 to 6 times, but Aer can run any gate and much more, while
-qsim is built for only these three.
+threegate won all three circuits on my laptop, by about 5 to 6 times, but Aer can run any gate and much more, while
+threegate is built for only these three.
 
-Both ran the same gates in single precision, and their final states agree. Only the simulation is timed: for qsim
+Both ran the same gates in single precision, and their final states agree. Only the simulation is timed: for threegate
 the pass over the gates, for Aer the time it reports itself. Aer had its default settings, and its transpiler was
 not used. `make bench` repeats this, and also needs Qiskit Aer and matplotlib.
 
 ## How it works
 
 The state of n qubits is a list of 2^n complex numbers, and every gate is a pass over that list. H mixes pairs of
-numbers, T turns half of them by 45 degrees, and CNOT swaps some. qsim handles four numbers at a time with AVX2,
+numbers, T turns half of them by 45 degrees, and CNOT swaps some. threegate handles four numbers at a time with AVX2,
 does a run of T gates on one qubit in one pass, and from 18 qubits up shares each pass between all cores.
 
 ## What it doesn't do

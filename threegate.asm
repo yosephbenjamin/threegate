@@ -1,12 +1,12 @@
 ; ============================================================================
-; qsim - a state-vector quantum simulator for Linux x86-64, in NASM.
+; threegate - a state-vector quantum simulator for Linux x86-64, in NASM.
 ; No libc and no libraries: the program talks to the kernel with `syscall`.
 ;
-;   ./qsim circuit.txt            print the non-zero amplitudes
-;   ./qsim circuit.txt out.bin    write the full state to a file
-;   ./qsim circuit.txt --bench    print only the time the gates took, in ms
-;   ./qsim --grover 5 19          search for 19 among 2^5 numbers, on screen
-;   ./qsim --grover 5 19 --save out.txt    also save the circuit it runs
+;   ./threegate circuit.txt            print the non-zero amplitudes
+;   ./threegate circuit.txt out.bin    write the full state to a file
+;   ./threegate circuit.txt --bench    print only the time the gates took, in ms
+;   ./threegate --grover 5 19          search for 19 among 2^5 numbers, on screen
+;   ./threegate --grover 5 19 --save out.txt    also save the circuit it runs
 ; Two options work with each of these:
 ;   --threads N    use N threads, 1 to 64 (normally one for each core from
 ;                  18 qubits up, and one thread below that)
@@ -80,8 +80,8 @@ ROW_WIDTH   equ 2 + 6 + 2 + BAR_WIDTH + 1 + 7   ; the widest line of a frame
 ; ---------------------------------------------------------------------------
 ; Error macros. Each makes a label to jump to, which prints a message and
 ; exits with code 1. The text goes in .rodata, then we return to .text.
-;   FILE_ERROR label, "text"   ->  qsim: text
-;   LINE_ERROR label, "text"   ->  qsim: line 12: text
+;   FILE_ERROR label, "text"   ->  threegate: text
+;   LINE_ERROR label, "text"   ->  threegate: line 12: text
 ; ---------------------------------------------------------------------------
 %macro FILE_ERROR 2
 %1:
@@ -208,7 +208,7 @@ inside:     dq 0, -1, 0, -1
             dq -1, -1, -1, -1
 sign_bits:  times 8 dd FLIP
 half_second: dq 0, 500000000        ; seconds, nanoseconds
-str_name:   db "qsim: ", 0
+str_name:   db "threegate: ", 0
 str_line:   db "line ", 0
 str_colon:  db ": ", 0
 str_qubits: db "qubits ", 0
@@ -1300,7 +1300,7 @@ share_job:
 ; GROVER'S SEARCH: THE COMMAND
 ; ============================================================================
 
-; grover: run `qsim --grover n target [--save file]`. We arrive by a jump from
+; grover: run `threegate --grover n target [--save file]`. We arrive by a jump from
 ; _start, so the command line is still on the stack:
 ;   [rsp+24] = n, [rsp+32] = target, [rsp+40] = --save, [rsp+48] = file name
 grover:
@@ -2161,7 +2161,7 @@ put_number:
 ; ERRORS
 ; ============================================================================
 
-; die:      print "qsim: <message>" to stderr and exit with code 1.
+; die:      print "threegate: <message>" to stderr and exit with code 1.
 ; die_line: the same, with the line number in front of the message.
 ;   rsi = message
 die_line:
@@ -2198,7 +2198,7 @@ die:
     mov edi, 1
     syscall
 
-FILE_ERROR err_usage,     "usage: qsim circuit.txt [out.bin]"
+FILE_ERROR err_usage,     "usage: threegate circuit.txt [out.bin]"
 FILE_ERROR err_open,      "cannot open the circuit file"
 FILE_ERROR err_read,      "cannot read the circuit file"
 FILE_ERROR err_too_large, "the circuit file is larger than 16 MiB"
@@ -2206,7 +2206,7 @@ FILE_ERROR err_no_qubits, "the circuit file has no 'qubits' line"
 FILE_ERROR err_memory,    "not enough memory for the state"
 FILE_ERROR err_create,    "cannot create the output file"
 FILE_ERROR err_write,     "cannot write the output"
-FILE_ERROR err_grover,    "usage: qsim --grover n target [--save file]"
+FILE_ERROR err_grover,    "usage: threegate --grover n target [--save file]"
 FILE_ERROR err_search,    "the number of search qubits must be a whole number from 2 to 10"
 FILE_ERROR err_target,    "the target must be a whole number from 0 to 2^n - 1"
 FILE_ERROR err_random,    "cannot get random bytes from the kernel"

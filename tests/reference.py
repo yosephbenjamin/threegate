@@ -1,4 +1,4 @@
-"""A small state-vector simulator in NumPy, used to check qsim.
+"""A small state-vector simulator in NumPy, used to check threegate.
 
 Written straight from the gate formulas in BRIEF.md, in double precision.
 It never looks at the assembly or at Qiskit, so the three can disagree.

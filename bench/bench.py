@@ -1,9 +1,9 @@
-"""Compare qsim with Qiskit Aer. Run it with `make bench`.
+"""Compare threegate with Qiskit Aer. Run it with `make bench`.
 
     python bench/bench.py            run everything (10 to 20 minutes)
     python bench/bench.py --chart    only draw the chart again from results.json
 
-What is timed: only the simulation. qsim reports the time for its gates
+What is timed: only the simulation. threegate reports the time for its gates
 (--bench); Aer reports the time it spent on the circuit (`time_taken` of the
 experiment). Starting Python, building the circuit and reading files are left out.
 
@@ -27,7 +27,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "bench"
 WORK = ROOT / "build" / "bench"
-NEW, OLD = ROOT / "qsim", BENCH / "old" / "qsim"
+NEW, OLD = ROOT / "threegate", BENCH / "old" / "qsim"
 
 SEED = 20270101
 RUNS = 5                     # timed runs, after one warm-up
@@ -41,7 +41,7 @@ WORKLOADS = {
     "random": ("Random circuit: 24 qubits, 200 gates", 24, 1e-5),
     "large": ("Random circuit: 26 qubits, 200 gates", 26, 1e-5),
 }
-CONTENDERS = ["qsim stage 2", "qsim now, 1 thread", "qsim now, all cores",
+CONTENDERS = ["threegate stage 2", "threegate now, 1 thread", "threegate now, all cores",
               "Aer, 1 thread", "Aer, all cores"]
 
 
@@ -144,7 +144,7 @@ class Aer:
 
 # ---------------------------------------------------------------- one run
 
-def run_qsim(binary, name, *options):
+def run_threegate(binary, name, *options):
     """Milliseconds for one run, or None if it was over the limit."""
     try:
         result = subprocess.run([binary, path_of(name), "--bench", *options],
@@ -180,15 +180,15 @@ def power():
 
 
 def check_state(name, aer):
-    """The final states of Aer and qsim must agree. Returns the differences."""
+    """The final states of Aer and threegate must agree. Returns the differences."""
     _, n, tolerance = WORKLOADS[name]
     theirs, ours = WORK / "aer.bin", WORK / "ours.bin"
     differences = {}
     try:
         aer.ask(circuit=name, state=str(theirs))
-        for label, command in [("qsim stage 2", [OLD]),
-                               ("qsim now, 1 thread", [NEW, "--threads", "1"]),
-                               ("qsim now, all cores", [NEW])]:
+        for label, command in [("threegate stage 2", [OLD]),
+                               ("threegate now, 1 thread", [NEW, "--threads", "1"]),
+                               ("threegate now, all cores", [NEW])]:
             subprocess.run([command[0], path_of(name), ours, *command[1:]], check=True)
             a = np.memmap(theirs, "<c8", "r")
             b = np.memmap(ours, "<c8", "r")
@@ -248,9 +248,9 @@ def measure():
         checker.stop()
         one, all_cores = Aer(1), Aer(0)
         run = {
-            "qsim stage 2": lambda: run_qsim(OLD, name),
-            "qsim now, 1 thread": lambda: run_qsim(NEW, name, "--threads", "1"),
-            "qsim now, all cores": lambda: run_qsim(NEW, name),
+            "threegate stage 2": lambda: run_threegate(OLD, name),
+            "threegate now, 1 thread": lambda: run_threegate(NEW, name, "--threads", "1"),
+            "threegate now, all cores": lambda: run_threegate(NEW, name),
             "Aer, 1 thread": lambda: run_aer(one, name),
             "Aer, all cores": lambda: run_aer(all_cores, name),
         }
@@ -309,7 +309,7 @@ def table(results):
         for contender in CONTENDERS:
             median, times = workload["median_ms"][contender], workload["times_ms"][contender]
             spread = f"({min(times):,.0f} to {max(times):,.0f})" if median else ""
-            lines.append(f"  {contender:<22}{milliseconds(median):>12}  {spread}".rstrip())
+            lines.append(f"  {contender:<26}{milliseconds(median):>12}  {spread}".rstrip())
         lines.append("")
     return "\n".join(lines)
 
@@ -370,13 +370,13 @@ def chart(results):
         label.set_color(ink)
     for side in axes.spines.values():
         side.set_visible(False)
-    figure.suptitle("The same circuit in qsim and in Qiskit Aer", x=0.02, ha="left",
+    figure.suptitle("The same circuit in threegate and in Qiskit Aer", x=0.02, ha="left",
                     color=ink, fontsize=15, fontweight="bold")
     on_battery = results["power_at_start"].startswith("Discharging")
     figure.text(0.02, 0.925, f"Median of {results['runs']} runs, single precision, on an "
                 f"{results['processor'].replace('(R)', '').replace('(TM)', '')} laptop"
                 + (" on battery power" if on_battery else ""), color=soft, fontsize=10)
-    figure.text(0.02, 0.018, "Below 18 qubits, qsim uses one thread unless told "
+    figure.text(0.02, 0.018, "Below 18 qubits, threegate uses one thread unless told "
                 "otherwise.", color=soft, fontsize=9)
     figure.tight_layout(rect=(0, 0.035, 1, 0.95))
     figure.savefig(BENCH / "chart.png", facecolor=cream)
