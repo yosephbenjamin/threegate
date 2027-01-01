@@ -1,0 +1,5 @@
+.venv/
+build/
+qsim
+*.o
+__pycache__/
