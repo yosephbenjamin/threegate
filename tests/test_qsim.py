@@ -34,6 +34,11 @@ PROBABILITY_TOLERANCE = 1e-4  # largest allowed |sum of |a|^2 - 1|
 
 # ---------------------------------------------------------------- helpers
 
+def report(text):
+    """Show figures next to the test name, which unittest prints on stderr."""
+    print(text, end="", file=sys.stderr, flush=True)
+
+
 def setUpModule():
     """Make a private folder for circuit and state files."""
     global WORK
@@ -126,7 +131,7 @@ class SingleGates(StateTest):
                         _, difference = self.check(n, preparation(n) + [gate])
                         worst = max(worst, difference)
                         count += 1
-        print(f"[{count} circuits, largest difference {worst:.2g}] ", end="")
+        report(f"[{count} circuits, largest difference {worst:.2g}] ")
 
     def test_h(self):
         self.check_all("h")
@@ -218,8 +223,8 @@ class RandomCircuits(StateTest):
             total_gates += len(gates)
             sizes.add(n)
         self.assertEqual(sizes, set(range(1, 13)))
-        print(f"[{total_gates} gates, largest difference {worst:.2g}, "
-              f"probability off by at most {worst_probability:.2g}] ", end="")
+        report(f"[{total_gates} gates, largest difference {worst:.2g}, "
+               f"probability off by at most {worst_probability:.2g}] ")
 
 
 # ---------------------------------------------------------------- 5. bad input
@@ -323,7 +328,7 @@ class BrokenCopies(unittest.TestCase):
 
     def test_unchanged_copy_passes(self):
         """Without a change the copy passes, so a failure is due to the change."""
-        code, failed = self.run_suite_on_copy("gate_h:", "gate_h:")
+        code, failed = self.run_suite_on_copy("\ngate_h:\n", "\ngate_h:\n")
         self.assertEqual((code, failed), (0, []))
 
     def test_wrong_sign_in_h_is_caught(self):
@@ -331,14 +336,15 @@ class BrokenCopies(unittest.TestCase):
         self.assertNotEqual(code, 0)
         for name in ["test_h", "test_h_twice", "test_200_random_circuits"]:
             self.assertIn(name, failed)
-        print(f"[caught by {len(failed)} tests] ", end="")
+        report(f"[caught by {len(failed)} tests] ")
 
     def test_swapped_cx_is_caught(self):
-        code, failed = self.run_suite_on_copy("gate_cx:", "gate_cx:\n    xchg rdi, rsi")
+        code, failed = self.run_suite_on_copy(
+            "\ngate_cx:\n", "\ngate_cx:\n    xchg rdi, rsi\n")
         self.assertNotEqual(code, 0)
         for name in ["test_cx", "test_bell", "test_200_random_circuits"]:
             self.assertIn(name, failed)
-        print(f"[caught by {len(failed)} tests] ", end="")
+        report(f"[caught by {len(failed)} tests] ")
 
 
 # ---------------------------------------------------------------- 7. big run
@@ -351,8 +357,8 @@ class BigRun(unittest.TestCase):
         meminfo = Path("/proc/meminfo").read_text()
         free = int(re.search(r"MemAvailable:\s+(\d+) kB", meminfo)[1]) * 1024
         disk = shutil.disk_usage(WORK).free
-        print(f"\n  free memory {free / 2**30:.1f} GiB, "
-              f"free disk {disk / 2**30:.1f} GiB, state {size / 2**30:.1f} GiB")
+        report(f"\n  free memory {free / 2**30:.1f} GiB, "
+               f"free disk {disk / 2**30:.1f} GiB, state {size / 2**30:.1f} GiB\n")
         self.assertGreater(free, size + 2**29, "not enough free memory")
         self.assertGreater(disk, size + 2**29, "not enough free disk space")
 
@@ -361,7 +367,7 @@ class BigRun(unittest.TestCase):
         try:
             start = time.time()
             result = run_qsim(circuit, out)
-            print(f"  qsim took {time.time() - start:.1f} s")
+            report(f"  qsim took {time.time() - start:.1f} s\n")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(out.stat().st_size, size)
 
@@ -374,8 +380,8 @@ class BigRun(unittest.TestCase):
                     count += len(chunk)
         finally:
             out.unlink(missing_ok=True)
-        print(f"  {count} amplitudes, expected {2.0**-14:.10f}, "
-              f"largest difference {worst:.2g}\n  total probability {probability:.9f}")
+        report(f"  {count} amplitudes, expected {2.0**-14:.10f}, "
+               f"largest difference {worst:.2g}\n  total probability {probability:.9f}\n  ")
         self.assertEqual(count, 2**n)
         # 1e-5 is large next to 2^-14 = 6.1e-5, so ask for much more here.
         self.assertLessEqual(worst, 1e-9)

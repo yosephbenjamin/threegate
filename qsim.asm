@@ -430,9 +430,34 @@ gate_t:
     jb .block
     ret
 
+; gate_cx: CNOT with control qubit c (rdi) and target qubit t (rsi).
+; For each index i with bit c = 1 and bit t = 0, swap a_i and a_(i + 2^t).
+;   r8  = 2^c,  r9 = 2^t,  r10 = 2^c + 2^t (both bits)
+;   r11 = i,  rax and rdx = the two amplitudes, moved as plain 8-byte values
 gate_cx:
-    jmp err_todo
-FILE_ERROR err_todo, "this gate is not built yet"
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    mov ecx, esi
+    mov r9d, 1
+    shl r9, cl
+    lea r10, [r8+r9]
+    xor r11d, r11d
+.next:
+    mov rax, r11
+    and rax, r10                    ; keep only bits c and t of i
+    cmp rax, r8                     ; is c = 1 and t = 0?
+    jne .skip
+    lea rcx, [r11+r9]               ; the partner, i + 2^t
+    mov rax, [r12+r11*8]
+    mov rdx, [r12+rcx*8]
+    mov [r12+r11*8], rdx
+    mov [r12+rcx*8], rax
+.skip:
+    inc r11
+    cmp r11, r13
+    jb .next
+    ret
 
 ; ============================================================================
 ; OUTPUT

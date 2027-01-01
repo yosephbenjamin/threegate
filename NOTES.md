@@ -30,3 +30,6 @@
   Checked by hand with good and bad files. Gates print "not built yet".
 - **Piece 2 done**: H. Passes H-twice and 60 random H-only circuits against the reference and Qiskit.
 - **Piece 3 done**: T. Passes the single-gate tests for H and T, T eight times, and the qubit order test.
+- **Piece 4 done**: CNOT. All correctness and bad-input tests pass.
+- **Test bug fixed**: the broken-copy tests could not make their copies, because the text they replace
+  (`gate_cx:`) also appears in a comment. They now look for the label on a line of its own.

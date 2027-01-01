@@ -1,0 +1,9 @@
+# Four T gates flip the sign of |1>, so H T T T T H turns |0> into |1>.
+# The result shows the qubit order: qubit 0 is the rightmost digit.
+qubits 3
+h 0
+t 0
+t 0
+t 0
+t 0
+h 0
