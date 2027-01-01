@@ -357,7 +357,45 @@ alloc_state:
 ; GATES
 ; ============================================================================
 
+; gate_h: H on qubit q (rdi).
+; Indexes that differ only in bit q form a pair (i, j), with j = i + 2^q:
+;   a_i' = (a_i + a_j) / sqrt(2)        a_j' = (a_i - a_j) / sqrt(2)
+; The array splits into blocks of 2 * 2^q amplitudes. In each block, the
+; first half has bit q = 0 (all the i) and the second half has it = 1 (all
+; the j).
+;   r8  = 2^q, the distance from i to j
+;   r9  = start of the current block
+;   r10 = i,  rdx = j,  r11 = end of the first half
+;   xmm0 = a_i and later a_i',  xmm1 = a_j,  xmm2 = a_j',  xmm3 = 1/sqrt(2)
+; An xmm register holds four floats; we use the low two, as (real, imaginary).
 gate_h:
+    mov ecx, edi
+    mov r8d, 1
+    shl r8, cl
+    movaps xmm3, [inv_sqrt2]
+    xor r9d, r9d
+.block:
+    mov r10, r9
+    lea r11, [r9+r8]
+.pair:
+    lea rdx, [r10+r8]
+    movsd xmm0, [r12+r10*8]         ; movsd copies 8 bytes: one amplitude
+    movsd xmm1, [r12+rdx*8]
+    movaps xmm2, xmm0
+    addps xmm0, xmm1                ; a_i + a_j
+    subps xmm2, xmm1                ; a_i - a_j
+    mulps xmm0, xmm3
+    mulps xmm2, xmm3
+    movsd [r12+r10*8], xmm0
+    movsd [r12+rdx*8], xmm2
+    inc r10
+    cmp r10, r11
+    jb .pair
+    lea r9, [r11+r8]                ; next block: skip the second half
+    cmp r9, r13
+    jb .block
+    ret
+
 gate_t:
 gate_cx:
     jmp err_todo
